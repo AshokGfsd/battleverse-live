@@ -1,94 +1,92 @@
-/* Original procedural game SFX. No media downloads, samples or copyrighted music. */
+/* Original melodic gameplay soundscape. All cues are synthesized, not sampled. */
 const bvSfx = (() => {
-  let ctx=null, bus=null, compressor=null, noise=null, active=0, lastGlobal=-1;
+  let ctx=null,bus=null,compressor=null,active=0,lastGlobal=-100,phrase=0,bar=0,lastMix=-1;
   const recent=new Map();
+  const scale=[0,2,4,7,9]; // C major pentatonic; overlapping notes stay consonant.
+  const motif=[0,2,3,4,3,2,1,3,2,4,5,3,2,1,0,2];
   const clampS=(v,a,b)=>Math.min(b,Math.max(a,v));
+  const hz=m=>440*2**((m-69)/12);
+  const degree=(d,root=60)=>root+12*Math.floor(d/5)+scale[((d%5)+5)%5];
   function init(){
     if(!audio||audio.state!=='running')return false;
     if(ctx===audio&&bus)return true;
-    ctx=audio;active=0;recent.clear();lastGlobal=-1;
+    ctx=audio;active=0;recent.clear();lastGlobal=-100;lastMix=-1;
     bus=ctx.createGain();compressor=ctx.createDynamicsCompressor();
-    compressor.threshold.value=-16;compressor.knee.value=12;compressor.ratio.value=8;
-    compressor.attack.value=.003;compressor.release.value=.14;
-    bus.connect(compressor);compressor.connect(ctx.destination);
-    noise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.45),ctx.sampleRate);
-    const a=noise.getChannelData(0);let seed=71219;
-    for(let i=0;i<a.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;a[i]=seed/2147483648-1}
-    return true;
+    compressor.threshold.value=-19;compressor.knee.value=16;compressor.ratio.value=5;
+    compressor.attack.value=.008;compressor.release.value=.20;
+    bus.connect(compressor);compressor.connect(ctx.destination);return true;
   }
-  function layer(source,t,d,amp,pan,filter){
-    if(active>=36)return;
-    const g=ctx.createGain();g.gain.setValueAtTime(.0001,t);
-    g.gain.exponentialRampToValueAtTime(Math.max(.00011,amp),t+Math.min(.008,d*.25));
+  function mix(){
+    if(!bus||!ctx)return;
+    const level=cfg.sound?clampS(Number(BV_AUDIO.sfx_volume)||0,0,1)*.72:0;
+    if(level!==lastMix){bus.gain.setTargetAtTime(level,ctx.currentTime,.025);lastMix=level;}
+  }
+  function note(m,t,d,amp,pan,type='sine'){
+    if(active>=28)return;
+    const o=ctx.createOscillator(),g=ctx.createGain(),p=ctx.createStereoPanner();
+    const attack=Math.min(.027,d*.2),decay=Math.min(.11,d*.4);
+    o.type=type;o.frequency.setValueAtTime(hz(m),t);p.pan.value=pan;
+    g.gain.setValueAtTime(.0001,t);
+    g.gain.exponentialRampToValueAtTime(Math.max(.00012,amp),t+attack);
+    g.gain.exponentialRampToValueAtTime(Math.max(.00011,amp*.40),t+attack+decay);
     g.gain.exponentialRampToValueAtTime(.0001,t+d);
-    if(filter){source.connect(filter);filter.connect(g)}else source.connect(g);
-    const p=ctx.createStereoPanner();p.pan.value=pan;g.connect(p);p.connect(bus);
-    active++;source.onended=()=>{active=Math.max(0,active-1);source.disconnect();if(filter)filter.disconnect();g.disconnect();p.disconnect()};
-    source.start(t);source.stop(t+d+.006);
-  }
-  function osc(t,d,f,end,amp,pan,type='sine'){
-    if(active>=36)return;
-    const o=ctx.createOscillator();o.type=type;o.frequency.setValueAtTime(Math.max(20,f),t);o.frequency.exponentialRampToValueAtTime(Math.max(20,end),t+d);
-    layer(o,t,d,amp,pan);
-  }
-  function hiss(t,d,f,amp,pan,type='bandpass',q=.8){
-    if(active>=36)return;
-    const n=ctx.createBufferSource();n.buffer=noise;n.loop=true;
-    const filter=ctx.createBiquadFilter();filter.type=type;filter.frequency.value=f;filter.Q.value=q;
-    layer(n,t,d,amp,pan,filter);
+    o.connect(g);g.connect(p);p.connect(bus);active++;
+    o.onended=()=>{active=Math.max(0,active-1);o.disconnect();g.disconnect();p.disconnect()};
+    o.start(t);o.stop(t+d+.01);
   }
   function hit(name,x=360,strength=1){
     if(!cfg.sound||!(Number(BV_AUDIO.sfx_volume)>0))return;
     try{
-      if(!init())return;
-      const t=ctx.currentTime+.008, pan=clampS((Number(x)-360)/420,-.8,.8), v=clampS(Number(strength)||1,.2,1.3);
-      bus.gain.setTargetAtTime(clampS(Number(BV_AUDIO.sfx_volume),0,1)*.85,ctx.currentTime,.015);
+      if(!init())return;mix();
+      const t=ctx.currentTime+.008,pan=clampS((Number(x)-360)/600,-.55,.55),v=clampS(Number(strength)||1,.45,1.15);
       const important=['eliminate','bomb','win','draw','champion','start','final'].includes(name);
-      const gaps={wall:.085,collision:.09,cut:.095,attach:.20,blade:.13,shield:.14,territory:.32,crystal:.14,rope:.18,tick:.2,danger:.75,boost:.25,vote:.25,recharge:.25,transfer:.25,drain:.2};
-      const gap=gaps[name]??.28;
-      if(t-(recent.get(name)??-100)<gap||(!important&&t-lastGlobal<.027)||active>(important?30:22))return;
-      recent.set(name,t);if(!important)lastGlobal=t;
-      const o=(d,f,e,a,type='sine',delay=0,p=pan)=>osc(t+delay,d,f,e,a*v,p,type);
-      const n=(d,f,a,type='bandpass',delay=0,p=pan)=>hiss(t+delay,d,f,a*v,p,type);
+      const gaps={wall:.14,collision:.18,cut:.23,attach:.32,blade:.28,shield:.30,territory:.55,crystal:.27,rope:.32,tick:.36,danger:1.1,boost:.45,vote:.38,recharge:.45,transfer:.40,drain:.40,count:.55};
+      if(t-(recent.get(name)??-100)<(gaps[name]??.6)||(!important&&t-lastGlobal<.105)||active>(important?20:16))return;
+      recent.set(name,t);lastGlobal=t;
+      const n=(m,d=.40,a=.06,delay=0,p=pan,type='sine')=>note(m,t+delay,d,a*v,p,type);
+      const pluck=(m,a=.075,d=.43,delay=0)=>{n(m,d,a,delay);n(m+12,d*.62,a*.16,delay,pan,'triangle')};
+      const tune=(seq,spacing=.16,amp=.065)=>seq.forEach((m,i)=>n(m,.50,amp,i*spacing,pan,i===0?'triangle':'sine'));
+      const next=()=>degree(motif[phrase++%motif.length]+(bar%2?1:0));
       switch(name){
-        case 'wall':o(.085,155,65,.095);o(.045,620,240,.028,'triangle');n(.045,1700,.035);break;
-        case 'collision':o(.12,110,46,.13);n(.07,900,.065);o(.045,400,180,.034,'triangle');break;
-        case 'cut':n(.065,3600,.064);o(.055,1320,440,.035,'triangle');o(.035,240,120,.025);break;
-        case 'attach':o(.12,330,650,.046,'triangle');o(.14,700,1120,.034,'sine',.04);break;
-        case 'blade':n(.15,4400,.085);o(.21,1480,540,.045,'triangle');o(.11,950,440,.035,'sine',.025);break;
-        case 'shield':o(.15,290,85,.09,'triangle');n(.16,2500,.085);o(.18,1020,380,.026);break;
-        case 'recharge':o(.13,440,660,.042,'triangle');o(.2,660,990,.045,'sine',.075);break;
-        case 'territory':o(.045,430,300,.025,'triangle');n(.03,2200,.018);break;
-        case 'rope':n(.11,1800,.055);o(.2,420,90,.065,'triangle');break;
-        case 'crystal':o(.12,880,1100,.046);o(.17,1320,1640,.032,'triangle',.045);break;
-        case 'drain':o(.16,250,65,.06,'triangle');n(.12,600,.035);break;
-        case 'transfer':o(.12,300,750,.054,'triangle');o(.11,800,460,.04,'sine',.06);break;
-        case 'tick':o(.075,1050,750,.045,'triangle');break;
-        case 'danger':o(.17,155,110,.052,'triangle');o(.14,200,140,.033,'triangle',.12);break;
-        case 'boost':n(.26,1600,.055);o(.3,100,720,.075,'triangle');o(.26,350,1250,.035,'sine',.045);break;
-        case 'vote':o(.075,660,800,.028);o(.1,880,1050,.025,'sine',.06);break;
-        case 'count':o(.13,440,380,.07,'triangle');o(.15,160,95,.045);break;
-        case 'start':o(.22,520,880,.075,'triangle');o(.24,780,1170,.05,'sine',.05);o(.18,110,48,.10);break;
-        case 'final':o(.35,140,75,.09,'triangle');n(.25,900,.035);o(.26,300,440,.055,'triangle',.15);break;
-        case 'bomb':o(.45,120,25,.17);n(.4,450,.13,'lowpass');n(.25,2200,.085);break;
-        case 'eliminate':o(.29,170,43,.135);n(.2,1100,.075);o(.23,480,95,.06,'triangle');break;
-        case 'draw':o(.26,440,220,.065,'triangle');o(.30,330,165,.05,'sine',.18);break;
-        case 'win':o(.20,420,500,.06,'triangle');o(.24,640,760,.055,'triangle',.13);o(.42,850,850,.065,'sine',.27);o(.22,125,60,.075);break;
-        case 'champion':{
-          o(.5,120,40,.12);n(.35,2500,.05);
-          for(const [i,f] of [392,523,659,784,1047].entries()){o(.32,f,f,.045,'triangle',i*.16,0);o(.38,f*1.5,f*1.5,.025,'sine',i*.16,0)}
-          o(.85,523,523,.042,'sine',.8,0);o(.85,659,659,.039,'sine',.8,0);o(.95,784,784,.04,'triangle',.8,0);break;
-        }
+        case 'wall':pluck(next(),.075,.38);break;
+        case 'collision':{const m=next();pluck(m,.083,.47);break;}
+        case 'cut':pluck(next()+12,.038,.25);break;
+        case 'attach':tune([next(),76],.12,.040);break;
+        case 'blade':pluck(next()+12,.055,.45);break;
+        case 'shield':tune([67,64],.13,.052);break;
+        case 'recharge':tune([64,67,72],.13,.052);break;
+        case 'territory':pluck(next(),.032,.29);break;
+        case 'rope':tune([69,64],.12,.047);break;
+        case 'crystal':tune([72,76,79],.12,.048);break;
+        case 'drain':tune([64,60],.14,.048);break;
+        case 'transfer':tune([62,67],.14,.052);break;
+        case 'tick':n(76,.20,.042);break;
+        case 'danger':tune([57,60],.23,.045);break;
+        case 'boost':tune([60,64,67,72],.10,.056);break;
+        case 'vote':n(79,.30,.035);break;
+        case 'count':n(67,.35,.058);break;
+        case 'start':tune([60,64,67,72],.13,.078);n(48,.65,.044,0,0);break;
+        case 'final':tune([57,60,64,69],.20,.061);n(45,.8,.038,0,0);break;
+        case 'bomb':tune([67,64,60,48],.14,.065);break;
+        case 'eliminate':tune([69,64,60],.19,.055);break;
+        case 'draw':tune([64,62,60],.23,.061);break;
+        case 'win':tune([60,64,67,69,72],.16,.075);n(48,1.1,.045,0,0);n(67,.75,.036,.64,0);break;
+        case 'champion':
+          tune([60,64,67,72,69,76,72,79],.20,.074);
+          n(48,1.1,.046,0,0);n(55,1.1,.044,.80,0);
+          n(60,1.25,.042,1.6,0);n(64,1.25,.040,1.6,0);n(67,1.35,.038,1.6,0);n(72,1.35,.040,1.6,0);
+          break;
       }
-    }catch(e){/* Audio failure must never interrupt physics or video. */}
+    }catch(e){/* Audio failure must never interrupt gameplay. */}
   }
-  function reset(){recent.clear();lastGlobal=-1}
-  return {hit,reset};
+  function reset(){recent.clear();lastGlobal=-100;phrase=0;bar++}
+  return {hit,reset,mix};
 })();
 function bvSound(name,x,strength){bvSfx.hit(name,x,strength)}
 let bvLastCount=-1,bvLastBomb=-1,bvFinal=false,bvDangerAt=-1;
 function bvRoundSoundReset(){bvSfx.reset();bvLastCount=-1;bvLastBomb=-1;bvFinal=false;bvDangerAt=-1}
 function bvAudioTick(){
+  bvSfx.mix();
   if(phase==='ready'){
     const left=Math.max(1,Math.ceil(2.2-phaseTime));
     if(left!==bvLastCount){bvLastCount=left;bvSound('count')}

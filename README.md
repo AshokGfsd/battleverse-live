@@ -159,3 +159,8 @@ python3 scripts/prepare.py
 ```
 
 The smoke test uses mocked Web Audio nodes, not real playback; the actual audio mix and performance must be verified on the target server. The original public game and customized admin HTML are unchanged.
+
+
+### Melodic SFX update
+
+The sound engine now uses an original C-major pentatonic motif, soft sine/triangle plucks, gentle attacks and longer decays. Bounce, collisions and cuts advance the motif; reward, countdown, elimination and champion events use short musical phrases. Harsh noise and bass impact sweeps are removed. The global event spacing is 105 ms for ordinary cues, and the voice cap is 28. The existing SFX volume and BGM controls are unchanged. Try SFX 45–60%, BGM off initially. Restart the broadcast to load the new engine. The sound is event-driven, not a continuous background music track. Actual playback must still be assessed from a local preview.

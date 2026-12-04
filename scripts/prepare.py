@@ -39,8 +39,28 @@ patch("if(!cfg.sound||!audio||audio.state!=='running')return;","if(!cfg.sound||!
 # Add a vector trophy, animated halo and gold confetti to the existing champion card.
 patch("txt(phase==='champion'?'GRAND CHAMPION'","if(phase==='champion'&&cfg.fx){let t=phaseTime,fade=Math.min(1,t*2);ctx.save();ctx.globalAlpha=fade;for(let j=0;j<3;j++){let a=clock*.75+j*TAU/3;arc(CX,CY-18,112+j*9,a,a+1.3,'#ffdb87',2.5-j*.5);}ctx.translate(CX,CY-132);ctx.scale(1+Math.sin(clock*3)*.06,1+Math.sin(clock*3)*.06);ctx.fillStyle='#ffdb87';ctx.beginPath();ctx.moveTo(-15,-14);ctx.lineTo(15,-14);ctx.quadraticCurveTo(14,10,0,12);ctx.quadraticCurveTo(-14,10,-15,-14);ctx.fill();ctx.strokeStyle='#ffdb87';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(-15,-10);ctx.quadraticCurveTo(-31,-12,-16,4);ctx.moveTo(15,-10);ctx.quadraticCurveTo(31,-12,16,4);ctx.stroke();ctx.fillRect(-2,10,4,9);ctx.fillRect(-10,19,20,4);ctx.restore();}txt(phase==='champion'?'GRAND CHAMPION'")
 patch("else if(phase==='champion'&&phaseTime>=4&&cfg.auto)newChamp()","else if(phase==='champion'&&phaseTime>=7&&cfg.auto)newChamp()")
-patch("celebrate();save();buildHistory();","celebrate();tone(520,.20);setTimeout(()=>tone(660,.22),180);setTimeout(()=>tone(880,.35),360);save();buildHistory();")
+patch("celebrate();save();buildHistory();","celebrate();bvSound(winner===null?'draw':'champion');save();buildHistory();")
 patch("Math.ceil(4-phaseTime)","Math.ceil((phase==='champion'?7:4)-phaseTime)")
+patch("function start(same=false){","function start(same=false){bvRoundSoundReset();")
+patch("impact(p.x,p.y,p.color,32);tone(850);","impact(p.x,p.y,p.color,32);bvSound('boost',p.x);")
+patch("impact(p.x,p.y,p.color,45);tone(135,.2);","impact(p.x,p.y,p.color,45);bvSound(why==='BOMB DETONATED'?'bomb':'eliminate',p.x);")
+patch("celebrate();tone(750,.3);","celebrate();bvSound(id===null?'draw':'win',360);")
+patch("impact(CX+R*nx,CY+R*ny,p.color,4);","impact(CX+R*nx,CY+R*ny,p.color,4);bvSound('wall',p.x,Math.min(1.3,Math.abs(dot)/260));")
+patch("impact(at.x,at.y,p.color,8);tone(620);","impact(at.x,at.y,p.color,8);bvSound('blade',at.x);")
+patch("impact(p.x,p.y,p.color,14);tone(350);","impact(p.x,p.y,p.color,14);bvSound('shield',p.x);")
+patch("if(rel>0){if(cfg.bounce","if(rel>0){if(rel>35)bvSound('collision',(a.x+b.x)/2,Math.min(1.3,rel/280));if(cfg.bounce")
+patch("impact(b.x,b.y,'#ffab78',12);tone(520);","impact(b.x,b.y,'#ffab78',12);bvSound('transfer',b.x);")
+patch("impact(small.x,small.y,big.color,8);","impact(small.x,small.y,big.color,8);bvSound('drain',small.x);")
+patch("p.hp=Math.min(100,p.hp+25);","p.hp=Math.min(100,p.hp+25);bvSound('attach',p.x);")
+patch("if(hit){if(cfg.fx","if(hit){bvSound('cut',hit.x);if(cfg.fx")
+patch("for(let [p,a] of contacts)if(p.alive)addThreads(p,a);","for(let [p,a] of contacts)if(p.alive){addThreads(p,a);bvSound('attach',p.x,.7);}")
+patch("p.recharge=4;impact(p.x,p.y,p.color,15);","p.recharge=4;impact(p.x,p.y,p.color,15);bvSound('recharge',p.x);")
+patch("p.rope=null;impact(q.x,q.y,p.color,10);","p.rope=null;impact(q.x,q.y,p.color,10);bvSound('rope',q.x);")
+patch("impact(c.x,c.y,p.color,6);crystals[i]=spawnCrystal();","impact(c.x,c.y,p.color,6);bvSound('crystal',c.x);crystals[i]=spawnCrystal();")
+patch("own=grid[iy*gridN+ix];p.hp=","own=grid[iy*gridN+ix];if(own>=0&&own!==p.id)bvSound('territory',p.x,.65);p.hp=")
+patch("function vote(id){votes[id]++;","function vote(id){bvSound('vote',players.find(p=>p.id===id)?.x??360);votes[id]++;")
+patch("phase='running';phaseTime=0;acc=0;}if(phase==='running')","phase='running';phaseTime=0;acc=0;bvSound('start');}if(phase==='running')")
+patch("function update(dt){if(paused)return;","function update(dt){if(paused)return;bvAudioTick();")
 marker = 'setupGames();syncControls();resize();start();requestAnimationFrame(loop);'
 insert = '''
 const BV_QUALITY = __BVQ__;
@@ -76,7 +96,8 @@ const clean = document.createElement('style');
 clean.textContent = 'html,body{margin:0;overflow:hidden;background:#000}.stream .screen{width:100vw;height:100vh;aspect-ratio:auto}.stream .stage{height:100vh;gap:0}';
 document.head.append(clean);
 '''.replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded))
-patch(marker,insert+'\n'+marker+'\nbvSetAudio(BV_AUDIO, '+json.dumps(str((root/'runtime/bgm.mp3').stat().st_mtime_ns) if (root/'runtime/bgm.mp3').exists() else '')+');')
+sound_engine = (root / 'scripts/game-sfx.js').read_text(encoding='utf-8')
+patch(marker,insert+'\n'+sound_engine+'\n'+marker+'\nbvSetAudio(BV_AUDIO, '+json.dumps(str((root/'runtime/bgm.mp3').stat().st_mtime_ns) if (root/'runtime/bgm.mp3').exists() else '')+');')
 output = root / 'runtime/broadcast.html'
 output.parent.mkdir(exist_ok=True)
 output.write_text(source, encoding='utf-8')

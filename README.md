@@ -143,3 +143,19 @@ Use either tmux OR systemd, not both. The systemd unit binds localhost. Do not r
 - Champion animation: seven-second trophy, animated gold halo, confetti and a short synthesized victory cue when game sound and effects are enabled. Enhancements are applied to the generated broadcast page only; the original public game HTML is preserved.
 
 Run a 30–60 second local preview after changing profile or audio. Verify video dimensions/FPS, game FPS, CPU load and audible audio before streaming. The admin's browser monitor does not carry audio. This version does not auto-reconnect live streams, and server suspension or reboot interrupts active streaming.
+
+
+## Detailed procedural game audio
+
+The generated broadcast now includes `scripts/game-sfx.js`, an original Web Audio sound engine with 24 event-specific cues, stereo positioning, velocity-sensitive collision sounds, layered impacts and synthesized champion fanfare. All nine games receive mode-specific effects. A shared compressor, global/per-event cooldowns and a 36-source ceiling limit sound overlap. The existing admin Game sound toggle, SFX volume, BGM upload and BGM volume remain unchanged. No additional sound files or downloads are required.
+
+To deploy: stop the running broadcast, pull main, then start a new local preview from the existing admin panel. Make sure Game sound is enabled in Players & rules, SFX volume is above zero and the audio capture state is active. Start at SFX 65% and BGM 15–25%. A fresh broadcast is required to load the new engine. Existing saved preferences are retained. Listen to the downloaded preview MP4 (the admin motion monitor is silent) before restarting YouTube output.
+
+Optional developer smoke test (Node.js, no real audio device needed):
+
+```bash
+node tests/game-sfx.test.js
+python3 scripts/prepare.py
+```
+
+The smoke test uses mocked Web Audio nodes, not real playback; the actual audio mix and performance must be verified on the target server. The original public game and customized admin HTML are unchanged.

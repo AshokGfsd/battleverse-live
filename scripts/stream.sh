@@ -11,6 +11,13 @@ fi
 VIDEO_BITRATE="${VIDEO_BITRATE:-17000k}"
 VIDEO_PRESET="${VIDEO_PRESET:-ultrafast}"
 DISPLAY_NUMBER="${DISPLAY_NUMBER:-97}"
+VIDEO_HEIGHT="${VIDEO_HEIGHT:-1920}"
+VIDEO_FPS="${VIDEO_FPS:-60}"
+case "$VIDEO_HEIGHT" in 1280) VIDEO_WIDTH=720;; 1920) VIDEO_WIDTH=1080;; 2560) VIDEO_WIDTH=1440;; *) echo "Invalid VIDEO_HEIGHT"; exit 2;; esac
+[[ "$VIDEO_FPS" == 30 || "$VIDEO_FPS" == 60 ]] || { echo "Invalid VIDEO_FPS"; exit 2; }
+export VIDEO_HEIGHT VIDEO_FPS
+SIZE="${VIDEO_WIDTH}x${VIDEO_HEIGHT}"
+GOP=$((VIDEO_FPS * 2))
 [[ "$DISPLAY_NUMBER" =~ ^[0-9]+$ ]] || exit 2
 [[ "$VIDEO_BITRATE" =~ ^[1-9][0-9]*k$ ]] || { echo 'VIDEO_BITRATE must be in kbit/s, e.g. 17000k'; exit 2; }
 if [[ "$MODE" == live ]]; then
@@ -28,17 +35,29 @@ exec 9>runtime/stream.lock
 flock -n 9 || { echo 'A stream is already running'; exit 1; }
 export DISPLAY=":$DISPLAY_NUMBER"
 if xdpyinfo >/dev/null 2>&1; then echo 'Display already in use; choose another DISPLAY_NUMBER'; exit 1; fi
-XVFB_PID= BROWSER_PID= ENCODER_PID=
+XVFB_PID= BROWSER_PID= ENCODER_PID= SINK_MODULE=
+SINK_NAME="battleverse_${DISPLAY_NUMBER}"
 cleanup() {
   for pid in "$ENCODER_PID" "$BROWSER_PID" "$XVFB_PID"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   done
+  if [[ -n "$SINK_MODULE" ]]; then pactl unload-module "$SINK_MODULE" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 python3 scripts/prepare.py >/dev/null
-Xvfb "$DISPLAY" -screen 0 1080x1920x24 -nolisten tcp >runtime/xvfb.log 2>&1 & XVFB_PID=$!
+# Dedicated PulseAudio sink mixes browser sound effects and uploaded BGM.
+if command -v pactl >/dev/null && command -v pulseaudio >/dev/null; then
+  pactl info >/dev/null 2>&1 || pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+  if [[ -z "${AUDIO_SOURCE:-}" || "${AUDIO_SOURCE:-}" == auto ]]; then
+    SINK_MODULE=$(pactl load-module module-null-sink "sink_name=$SINK_NAME" rate=44100 channels=2 2>/dev/null || true)
+    if [[ -n "$SINK_MODULE" ]]; then export PULSE_SINK="$SINK_NAME"; AUDIO_SOURCE="$SINK_NAME.monitor"; fi
+  fi
+fi
+if [[ "${AUDIO_SOURCE:-}" == auto ]]; then AUDIO_SOURCE=; fi
+printf "%s\n" "${AUDIO_SOURCE:-silent}" > runtime/audio-source
+Xvfb "$DISPLAY" -screen 0 "${SIZE}x24" -nolisten tcp >runtime/xvfb.log 2>&1 & XVFB_PID=$!
 for i in {1..50}; do xdpyinfo >/dev/null 2>&1 && break; sleep .1; done
 xdpyinfo >/dev/null 2>&1 || { echo 'Virtual display startup failed'; exit 1; }
 # Optional local-only Chromium control for the admin console.
@@ -49,12 +68,12 @@ if [[ -n "${BATTLEVERSE_CDP_PORT:-}" ]]; then
 fi
 
 # Use a dedicated non-root Linux user; Chromium sandbox remains enabled.
-"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 --window-size=1080,1920 "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
+"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 "--window-size=$VIDEO_WIDTH,$VIDEO_HEIGHT" "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
 sleep 4
 kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate 60 -video_size 1080x1920 -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r 60 -g 120 -keyint_min 120 -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y recordings/preview.mp4 & ENCODER_PID=$!
 else

@@ -2,6 +2,7 @@
 runtime/
 recordings/
 config/settings.json
+config/audio.json
 *.log
 __pycache__/
 *.pyc

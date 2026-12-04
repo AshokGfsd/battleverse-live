@@ -33,7 +33,7 @@ Stop with Ctrl+C. For a remote terminal, use tmux if desired. Review YouTube Stu
 ## Streaming profile
 
 - Portrait 1080 × 1920 native canvas, 60 fps capture target; H.264, CBR 17 Mbps by default (configurable), 2-second GOP, 8-bit YUV420p.
-- AAC 128 kbps stereo, 44.1 kHz. Default source is silence; optional `AUDIO_SOURCE` is a configured PulseAudio monitor capturing browser audio. Original game sound is disabled by default and the existing game may require user interaction to initialize Web Audio.
+- AAC 128 kbps stereo, 44.1 kHz. With PulseAudio installed, an empty or `auto` AUDIO_SOURCE creates a dedicated browser audio sink. Without it the runner falls back to silent AAC; check the panel's audio status.
 - The 60 fps encoder output does not prove that the browser renders 60 distinct frames. Software rendering and encoding on a small CPU-only server may fall short. Benchmark on the target server before production use.
 - Official reference: https://support.google.com/youtube/answer/2853702
 
@@ -47,7 +47,7 @@ Stop with Ctrl+C. For a remote terminal, use tmux if desired. Review YouTube Stu
 
 
 ## Browser admin panel
-The CLI runner still works. The admin panel starts the same runner, with optional localhost-only Chromium debugging port 9229 for fixed live game commands. The original game HTML and 1080 × 1920 / 60 FPS encoder profile are unchanged.
+The CLI runner still works. The admin panel starts the same runner, with optional localhost-only Chromium debugging port 9229 for fixed live game commands. The original game HTML is unchanged; 1080 × 1920 / 60 FPS remains the default encoder profile.
 
 Install the optional dependency for live game control:
 
@@ -82,7 +82,7 @@ For Instabox's private HTTPS port preview, launch with `--host 0.0.0.0 --port 80
 2. The panel reuses the saved YouTube key and encoder settings. Save settings for the next run or explicitly apply to the live game (resets the championship without restarting the encoder).
 3. Run a local preview, inspect the actual capture and download the finished MP4. Then explicitly start live output and check YouTube Studio.
 4. Use start/stop/restart, nine-game selection, pause/resume, round restart, championship reset, player boost/vote, roster and rules. Live game actions require a panel-started stream and the optional websocket dependency.
-5. Monitor actual browser FPS separately from encoder FPS, bitrate, speed, CPU, RAM, and disk. Preview uses a low-resolution JPEG snapshot every four seconds, not a smooth 60 FPS monitor. Disable snapshots if server load is high.
+5. Monitor actual browser FPS separately from encoder FPS, bitrate, speed, CPU, RAM, and disk. Preview offers a 540 × 960, 5 FPS motion monitor or lightweight snapshots; neither is the 60 FPS encoded feed. Disable snapshots if server load is high.
 
 Keep the panel running in tmux:
 
@@ -97,3 +97,49 @@ Detach with Ctrl+B then D. Managed streams use a separate session; the panel rec
 ### Admin smoke tests
 
 The unit tests exercise configuration validation and encoder parsing without starting a stream or contacting YouTube.
+
+## Admin V2 — Quality, audio and champion celebration
+
+Install audio and browser-control dependencies:
+
+```bash
+sudo apt update
+sudo apt install -y pulseaudio pulseaudio-utils python3-websocket tmux
+cd ~/battleverse-live
+git pull --ff-only origin main
+python3 -m py_compile admin/server.py scripts/prepare.py
+bash -n scripts/stream.sh scripts/start-admin.sh
+python3 -m unittest discover -s tests -v
+```
+
+Stop any running broadcast before restarting the old admin process to load V2. Existing `.env` and settings are kept. For background use:
+
+```bash
+./scripts/start-admin.sh
+cat runtime/admin.password
+```
+
+Open the existing private HTTPS preview on port 8088, or use an SSH tunnel. The launcher binds localhost by default; `./scripts/start-admin.sh 0.0.0.0` is only for trusted private HTTPS access. The launcher does not kill an existing tmux session; stop the old admin first, after stopping its broadcast. `tmux attach -t battleverse-admin` to inspect. Detaching or closing the browser does not stop the admin or its stream.
+
+Optional startup on server boot (requires systemd user service and lingering; default checkout ~/battleverse-live):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/battleverse-admin.service ~/.config/systemd/user/
+sudo loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now battleverse-admin.service
+```
+
+Use either tmux OR systemd, not both. The systemd unit binds localhost. Do not restart or stop the systemd service during a live broadcast; it also stops child processes. The service auto-starts only the admin, never a YouTube broadcast. Instabox sleep/suspension cannot be overridden by the panel.
+
+### Quality and controls
+
+- Encoder settings: portrait 720p, 1080p or 1440p, 30 or 60 FPS, bitrate and preset. Save then restart the stream to apply; 1080p60 remains default. Benchmark 1440p before using it live.
+- Players & rules: global radius 17–45 (new default 32; saved configuration retained), individual radius 0 (inherit) or 17–45, speed multiplier 0.5–1.5, player name/photo/color/enabled. Apply to live resets championship. Boost/vote and game changes work while encoding.
+- Motion monitor: 540 × 960 at 5 FPS, one viewer at a time, with snapshot fallback. Some HTTPS proxies buffer multipart MJPEG; select snapshot mode if motion is unavailable. Disable preview to reduce CPU load.
+- Audio studio: upload an owned/licensed MP3 up to 8 MB; looping BGM on/off and BGM/SFX volume controls. New default enables game sound; for an existing saved roster enable Game sound and apply. Audio mix changes can be sent live to a V2-managed browser.
+- Empty or auto AUDIO_SOURCE enables the dedicated PulseAudio sink when available. A custom existing AUDIO_SOURCE is retained. Check that the panel reports capture active and listen to a local recording; silent fallback is explicitly shown. BGM and game effects are mixed by Chromium and encoded as AAC.
+- Champion animation: seven-second trophy, animated gold halo, confetti and a short synthesized victory cue when game sound and effects are enabled. Enhancements are applied to the generated broadcast page only; the original public game HTML is preserved.
+
+Run a 30–60 second local preview after changing profile or audio. Verify video dimensions/FPS, game FPS, CPU load and audible audio before streaming. The admin's browser monitor does not carry audio. This version does not auto-reconnect live streams, and server suspension or reboot interrupts active streaming.

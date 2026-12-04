@@ -1,0 +1,14 @@
+[Unit]
+Description=BattleVerse Live operator console
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/battleverse-live
+ExecStart=/usr/bin/python3 %h/battleverse-live/admin/server.py --host 127.0.0.1 --port 8088
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target

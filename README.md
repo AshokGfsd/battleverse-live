@@ -44,3 +44,56 @@ Stop with Ctrl+C. For a remote terminal, use tmux if desired. Review YouTube Stu
 - `scripts/stream.sh`: virtual display, Chromium and FFmpeg preview/live runner.
 - `config/settings.json`: optional private exported game settings, ignored by Git.
 - `runtime/`, `recordings/`: generated files, ignored by Git.
+
+
+## Browser admin panel
+The CLI runner still works. The admin panel starts the same runner, with optional localhost-only Chromium debugging port 9229 for fixed live game commands. The original game HTML and 1080 × 1920 / 60 FPS encoder profile are unchanged.
+
+Install the optional dependency for live game control:
+
+```bash
+sudo apt install -y python3-websocket
+cd ~/battleverse-live
+git pull --ff-only origin main
+python3 -m py_compile admin/server.py scripts/prepare.py
+bash -n scripts/stream.sh
+python3 -m unittest discover -s tests -v
+python3 admin/server.py --host 127.0.0.1 --port 8088
+```
+
+In another terminal:
+
+```bash
+cd ~/battleverse-live
+cat runtime/admin.password
+```
+
+Sign in with username **admin** and the generated password. Open http://127.0.0.1:8088 on the server itself, or use an SSH tunnel from your computer:
+
+```bash
+ssh -L 8088:127.0.0.1:8088 user@YOUR_SERVER
+```
+
+For Instabox's private HTTPS port preview, launch with `--host 0.0.0.0 --port 8088` only if the preview is authenticated and HTTPS-protected. Never expose plain HTTP on a public network, or expose debugging port 9229. Keep the generated password and .env private. TLS is provided by your trusted reverse proxy or tunnel, not this Python service.
+
+### Operator workflow
+
+1. Starting the panel does not interrupt an existing CLI broadcast. It detects the stream lock and shows an external-output state. Stop the CLI stream in its original terminal, then start a stream through the panel to enable live controls.
+2. The panel reuses the saved YouTube key and encoder settings. Save settings for the next run or explicitly apply to the live game (resets the championship without restarting the encoder).
+3. Run a local preview, inspect the actual capture and download the finished MP4. Then explicitly start live output and check YouTube Studio.
+4. Use start/stop/restart, nine-game selection, pause/resume, round restart, championship reset, player boost/vote, roster and rules. Live game actions require a panel-started stream and the optional websocket dependency.
+5. Monitor actual browser FPS separately from encoder FPS, bitrate, speed, CPU, RAM, and disk. Preview uses a low-resolution JPEG snapshot every four seconds, not a smooth 60 FPS monitor. Disable snapshots if server load is high.
+
+Keep the panel running in tmux:
+
+```bash
+tmux new -s battleverse-admin
+cd ~/battleverse-live
+python3 admin/server.py --host 127.0.0.1 --port 8088
+```
+
+Detach with Ctrl+B then D. Managed streams use a separate session; the panel records the runner PID and process identity for later reattachment. No automatic stream start on boot or automatic reconnect. The admin console controls RTMPS ingestion, not YouTube's public broadcast state. Check actual ingestion health and audio in Studio.
+
+### Admin smoke tests
+
+The unit tests exercise configuration validation and encoder parsing without starting a stream or contacting YouTube.

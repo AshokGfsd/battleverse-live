@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 MODE="${1:-preview}"
@@ -40,8 +41,15 @@ python3 scripts/prepare.py >/dev/null
 Xvfb "$DISPLAY" -screen 0 1080x1920x24 -nolisten tcp >runtime/xvfb.log 2>&1 & XVFB_PID=$!
 for i in {1..50}; do xdpyinfo >/dev/null 2>&1 && break; sleep .1; done
 xdpyinfo >/dev/null 2>&1 || { echo 'Virtual display startup failed'; exit 1; }
+# Optional local-only Chromium control for the admin console.
+CDP_ARGS=()
+if [[ -n "${BATTLEVERSE_CDP_PORT:-}" ]]; then
+  [[ "$BATTLEVERSE_CDP_PORT" =~ ^[0-9]{4,5}$ ]] || { echo "Invalid browser control port"; exit 2; }
+  CDP_ARGS=(--remote-debugging-address=127.0.0.1 "--remote-debugging-port=$BATTLEVERSE_CDP_PORT")
+fi
+
 # Use a dedicated non-root Linux user; Chromium sandbox remains enabled.
-"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 --window-size=1080,1920 --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
+"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 --window-size=1080,1920 "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
 sleep 4
 kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi

@@ -3,3 +3,5 @@ runtime/
 recordings/
 config/settings.json
 *.log
+__pycache__/
+*.pyc

@@ -1,0 +1,5 @@
+.env
+runtime/
+recordings/
+config/settings.json
+*.log

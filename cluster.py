@@ -92,6 +92,7 @@ class Cluster:
         self.preview=False
         self.snapshot=None
         self.game_cmd=None
+        self.last_game_command=None
         self.director=Director(); self.game_state=None; self.game_seen=0
         self.events=[]
         self.last_switch=0
@@ -150,6 +151,7 @@ class Cluster:
             bad=n["steal"]>=20 or (n["state"]=="running" and ((n["stats"]["interval_dup_pct"] or 0)>5 or (n["stats"]["interval_drop_pct"] or 0)>5 or (n["stats"]["interval_fps"] is not None and n["stats"]["interval_fps"]<PROFILES[self.profile][1]*.90)))
             n["bad"]=min(20,n["bad"]+1) if bad else 0
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
+            n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix") else None
             self.nodes[k]=n
             if k==self.active and m.get("running_id")==self.run_id:
                 gs=game_state(m.get("game_state"))
@@ -157,7 +159,14 @@ class Cluster:
                 snap=m.get("snapshot")
                 if self.preview and isinstance(snap,str) and len(snap)<500000 and re.fullmatch(r"[A-Za-z0-9+/=]+",snap): self.snapshot=snap
                 if self.game_cmd and m.get("command_ack")==self.game_cmd["id"]:
-                    self.note("Game command "+self.game_cmd["command"]+": "+str(m.get("command_result","unknown"))[:100]); self.game_cmd=None
+                    result=str(m.get("command_result","unknown"))[:100]
+                    self.last_game_command={**self.game_cmd,"result":result}
+                    if self.game_cmd["command"]=="set_mode" and result=="applied":
+                        self.settings["cfg"]["mode"]=self.game_cmd["mode"]
+                        self.settings["cfg"]["rotation"]=False
+                        try: atomic_json(RUN/"settings.json",self.settings)
+                        except OSError: self.note("Game mode applied; persistent save failed")
+                    self.note("Game command "+self.game_cmd["command"]+": "+result); self.game_cmd=None
             self.tick(now)
             if k==self.active and self.want and not self.stopping:
                 reply={"action":"run","id":self.run_id,"lease":LEASE}
@@ -220,7 +229,13 @@ class Cluster:
                     try: raw=base64.b64decode(data,validate=True)
                     except Exception: raise ValueError("Invalid MP3 data")
                     if not 0<len(raw)<=4*1024*1024 or not (raw.startswith(b"ID3") or (len(raw)>2 and raw[0]==255 and raw[1]&224==224)): raise ValueError("MP3 required")
-                    tmp=RUN/"bgm.tmp"; tmp.write_bytes(raw); os.chmod(tmp,0o600); tmp.replace(RUN/"bgm.mp3")
+                    tmp=RUN/"bgm.tmp"; tmp.write_bytes(raw); os.chmod(tmp,0o600)
+                    try:
+                        check=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(tmp)],capture_output=True,text=True,timeout=10)
+                        if check.returncode or check.stdout.strip()!="mp3": raise ValueError("Uploaded file does not contain MP3 audio")
+                        tmp.replace(RUN/"bgm.mp3")
+                    except (OSError,subprocess.TimeoutExpired): raise ValueError("MP3 validation failed") from None
+                    finally: tmp.unlink(missing_ok=True)
                 self.note("Shared BGM updated.")
             elif action=="preview":
                 if not self.active: raise ValueError("Start stream first")
@@ -230,14 +245,21 @@ class Cluster:
                 if not self.active or self.stopping: raise ValueError("No active stream")
                 if self.game_cmd: raise ValueError("Previous game command pending")
                 command=m.get("command")
-                if command not in ("pause","resume","next","restart_round","new_championship"): raise ValueError("Unknown game command")
-                self.game_cmd={"id":secrets.token_hex(8),"command":command}; self.note("Game command queued: "+command)
+                if command not in ("pause","resume","next","restart_round","new_championship","set_mode"): raise ValueError("Unknown game command")
+                cmd={"id":secrets.token_hex(8),"command":command}
+                if command=="set_mode":
+                    mode=m.get("mode"); when=m.get("when")
+                    if mode not in MODES or when not in ("now","next"): raise ValueError("Invalid mode or timing")
+                    cmd.update(mode=mode,when=when)
+                    self.director.cfg["rotate"]=False
+                    self.director.output=None; self.director.generation+=1
+                self.game_cmd=cmd; self.note("Game command queued: "+command+((" "+cmd["mode"]+" ("+cmd["when"]+")") if command=="set_mode" else ""))
             else: raise ValueError("Unknown action")
             return self.status()
     def status(self):
         with self.lock:
             now=time.monotonic(); self.tick(now)
-            return {"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster()
     token=secret_file("pair.token"); password=secret_file("admin.password")
@@ -386,6 +408,7 @@ class Worker:
         if subprocess.run(["flock","-n",str(ROOT/"runtime/stream.lock"),"true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
             raise ValueError("Existing local stream holds lock")
         if self.log.exists(): self.log.unlink()
+        (ROOT/"runtime/audio-path").unlink(missing_ok=True)
         env=os.environ.copy()
         for k in list(env):
             if k.startswith("BATTLEVERSE_BENCH_") or k in ("BATTLEVERSE_CDP_PORT","DISPLAY_NUMBER","YOUTUBE_STREAM_KEY","AUDIO_SOURCE","BATTLEVERSE_CLUSTER_SETTINGS"): env.pop(k,None)
@@ -434,7 +457,7 @@ class Worker:
         disk=shutil.disk_usage(ROOT); net=self.net_total()
         mbps=max(0,net-self.prev_net)*8/1e6/max(.1,t-self.net_time); self.prev_net=net; self.net_time=t
         snapshot=None
-        if self.p and self.ai_enabled and state=="running" and t-self.ai_state_time>=6:
+        if self.p and state=="running" and t-self.ai_state_time>=6:
             self.ai_state_time=t
             try:
                 v=self.cdp("Runtime.evaluate",{"expression":"window.bvAIState()","returnByValue":True})
@@ -447,7 +470,11 @@ class Worker:
                 result=self.cdp("Page.captureScreenshot",{"format":"jpeg","quality":45,"clip":{"x":0,"y":0,"width":height*9//16,"height":height,"scale":.25}})
                 snapshot=result.get("data")
             except Exception: pass
-        return {"game_state":self.ai_state if self.ai_enabled and self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
+        audio_path=None
+        if self.p:
+            try: audio_path=(ROOT/"runtime/audio-path").read_text().strip()
+            except OSError: pass
+        return {"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):
         print("Worker registered as "+self.node+"; polling controller.",flush=True)
         while True:
@@ -480,7 +507,11 @@ class Worker:
                         if game and game.get("id")!=self.command_ack:
                             commands={"pause":"paused=true;syncPause()","resume":"paused=false;syncPause()","next":"$('next').click()","restart_round":"$('restart').click()","new_championship":"newChamp()"}
                             try:
-                                self.cdp("Runtime.evaluate",{"expression":commands[game["command"]],"returnByValue":True})
+                                if game["command"]=="set_mode":
+                                    expr="window.bvSetGame("+json.dumps(game["mode"])+","+json.dumps(game["when"])+")"
+                                else: expr=commands[game["command"]]
+                                result=self.cdp("Runtime.evaluate",{"expression":expr,"returnByValue":True})
+                                if game["command"]=="set_mode" and result.get("result",{}).get("value") is not True: raise ValueError("Game rejected command")
                                 self.command_result="applied"
                             except Exception: self.command_result="failed; browser not ready"
                             self.command_ack=game["id"]

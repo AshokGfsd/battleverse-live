@@ -67,6 +67,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+BGM_FILE=
+BGM_VOLUME=0
+if [[ "${BATTLEVERSE_CLUSTER:-0}" == 1 ]]; then
+  read -r BGM_ENABLED BGM_VOLUME < <(python3 - <<'PY'
+import json,os
+with open(os.environ["BATTLEVERSE_CLUSTER_AUDIO"]) as f: a=json.load(f)
+v=float(a["bgm_volume"])
+if not 0<=v<=1: raise SystemExit("Invalid BGM volume")
+print(int(a["bgm_enabled"] is True),v)
+PY
+)
+  if [[ "$BGM_ENABLED" == 1 ]]; then
+    BGM_FILE="$ROOT/runtime/cluster-bgm.mp3"
+    [[ -s "$BGM_FILE" ]] || { echo "BGM enabled but MP3 missing"; exit 1; }
+    ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$BGM_FILE" | grep -qx mp3 || { echo "Invalid BGM MP3 audio"; exit 1; }
+    export BATTLEVERSE_EXTERNAL_BGM=1
+  fi
+fi
 python3 scripts/prepare.py >/dev/null
 # Dedicated PulseAudio sink mixes browser sound effects and uploaded BGM.
 if [[ "${AUDIO_SOURCE:-}" != silent ]] && command -v pactl >/dev/null && command -v pulseaudio >/dev/null; then
@@ -94,8 +112,18 @@ fi
 sleep 4
 kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi
+BGM_INPUT=()
+AUDIO_MAP=(-map 1:a:0)
+AUDIO_PATH=pulse
+[[ -n "${AUDIO_SOURCE:-}" ]] || AUDIO_PATH=silent
+if [[ -n "$BGM_FILE" ]]; then
+  BGM_INPUT=(-thread_queue_size 64 -stream_loop -1 -re -i "$BGM_FILE")
+  AUDIO_MAP=(-filter_complex "[1:a]aresample=44100,aformat=channel_layouts=stereo[sfx];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=$BGM_VOLUME[bgm];[sfx][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[aout]" -map '[aout]')
+  AUDIO_PATH=ffmpeg-mix
+fi
+printf '%s\n' "$AUDIO_PATH" > runtime/audio-path
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" "${BGM_INPUT[@]}" -map 0:v:0 "${AUDIO_MAP[@]}" -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
 elif [[ "$MODE" == relay ]]; then

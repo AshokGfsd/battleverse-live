@@ -115,7 +115,7 @@ const APP=()=>{const x=S.th,all=[...PRE,...S.cp];return `<section class="card" s
 <div class=f><label>Live preview</label><div class="card" style="background:var(--bg);box-shadow:none"><div class=row><button class="btn pr">Primary</button><button class="btn sc">Secondary</button><span class="chip standby">Standby</span><span class="chip online">Online</span></div><div class=bar style="margin:16px 0"><b style="width:64%"></b></div>${spark(series(20,60),'var(--a2)')}</div></div></div></section>`};
 
 const ST=['online','offline','streaming','standby','degraded','switching','failed','connecting'];
-const S={page:0,cluster:null,config:null,draft:null,audio:null,preview:false,history:{},busy:false,profile:'4k60',node:'auto',auto:true,key:'',th:{...TH0},cp:[]};
+const S={page:0,cluster:null,config:null,apiError:'',configError:'',refreshing:false,draft:null,audio:null,preview:false,history:{},busy:false,profile:'4k60',node:'auto',auto:true,key:'',th:{...TH0},cp:[]};
 const games=[['thread','Thread Battle','✳'],['shield','Shield Break','⬡'],['territory','Territory Conquest','▦'],['blade','Orbit Blade','✧'],['gravity','Black Hole','◉'],['rope','Rope Swing','⌁'],['bomb','Bomb Pass','◈'],['energy','Energy Drain','ϟ'],['shrink','Shrinking Arena','◎']];
 const profiles={'720p60':'720 × 1280 · 60 FPS','1080p60':'1080 × 1920 · 60 FPS','1440p60':'1440 × 2560 · 60 FPS','4k30':'2160 × 3840 · 30 FPS','4k60':'2160 × 3840 · 60 FPS'};
 const rates={'720p60':8,'1080p60':17,'1440p60':34,'4k30':42,'4k60':50};
@@ -135,15 +135,19 @@ const N=()=>Object.entries(S.cluster?.nodes||{});
 const active=()=>S.cluster?.nodes?.[S.cluster.active];
 const running=()=>!!S.cluster?.active;
 const status=()=>!S.cluster?'offline':S.cluster.stopping?'switching':running()?(active()?.state==='running'?'streaming':'connecting'):'standby';
-const locked=()=>running()||!S.cluster||S.busy;
+const locked=()=>running()||!S.cluster||!S.config||!!S.configError||S.busy;
 const value=(key,v,min,max,step=1)=>`<input type="number" data-field="${key}" value="${esc(v)}" min="${min}" max="${max}" step="${step}" ${locked()?'disabled':''}>`;
 const toggle=(key,v)=>`<input type="checkbox" data-field="${key}" ${v?'checked':''} ${locked()?'disabled':''}>`;
 const select=(key,options,v,dis=false)=>`<select data-field="${key}" ${dis?'disabled':''}>${options.map(([k,t])=>`<option value="${esc(k)}" ${k===v?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
 function toast(m){const d=document.createElement('div');d.textContent=m;$('#toast').append(d);setTimeout(()=>d.remove(),4000)}
 function ask(t,m,cb){$('#dt').textContent=t;$('#db').textContent=m;$('#dlg').showModal();$('#dok').onclick=()=>{$('#dlg').close();cb()}}
-async function request(path,body){const res=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Cluster-Request':'1'},body:JSON.stringify(body)}:{cache:'no-store'});if(!res.ok){let error;try{error=(await res.json()).error}catch{}throw Error(error||'HTTP '+res.status)}return res.json()}
+async function request(path,body){
+ const res=await fetch(path,body?{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Cluster-Request':'1'},body:JSON.stringify(body)}:{credentials:'same-origin',cache:'no-store'});
+ if(!res.ok){let error;try{error=(await res.json()).error}catch{}throw Error(path+' · HTTP '+res.status+(error?' · '+error:''))}
+ try{return await res.json()}catch{throw Error(path+' · Expected JSON, received '+(res.headers.get('Content-Type')||'unknown content type'))}
+}
 async function cmd(body,after){if(S.busy)return;S.busy=true;try{S.cluster=await request('/api/control',body);if(after)await after();toast('Controller accepted command')}catch(e){toast(e.message)}finally{S.busy=false;render()}}
-async function loadConfig(){const c=await request('/api/config');S.config=c;S.draft=cp(c.settings);S.audio=cp(c.audio)}
+async function loadConfig(){const c=await request('/api/config');if(!c.settings?.cfg||!Array.isArray(c.settings.roster)||!c.audio)throw Error('/api/config · Invalid response schema');S.config=c;S.draft=cp(c.settings);S.audio=cp(c.audio);S.configError=''}
 function statsMarkup(){const n=active(),s=n?.stats||{};return [['CPU steal',fmt(n?.steal)+'%'],['Interval FPS',fmt(s.interval_fps)],['Duplicate rate',fmt(s.interval_dup_pct,2)+'%'],['Drop rate',fmt(s.interval_drop_pct,2)+'%'],['Speed',fmt(s.speed,3)+'x'],['Load',fmt(n?.load)]].map(([k,v])=>`<div><div class=k>${k}</div><div class=v>${esc(v)}</div></div>`).join('')}
 function nodesMarkup(){return N().map(([k,n])=>`<tr><td><b>${esc(k)}</b></td><td>${chip(!n.online?'offline':S.cluster.active===k?(S.cluster.stopping?'switching':n.state==='running'?'streaming':'connecting'):n.state==='idle'?'standby':n.state==='blocked'?'failed':'online')}</td><td>${bar(n.cpu)}</td><td>${bar(n.ram)}</td><td>${bar(n.disk)}</td><td>${fmt(n.net_mbps)} Mbps</td><td>${fmt(n.steal)}%</td><td>${fmt(n.stats?.interval_fps)}</td><td>${fmt(n.age)}s</td></tr>`).join('')}
 function events(){return (S.cluster?.events||[]).slice().reverse().map(e=>`<div class="row" style="padding:8px 0;border-bottom:1px solid var(--b)"><small class=k>${esc(e.time)} UTC</small><span>${esc(e.message)}</span></div>`).join('')||EM('No events','Controller activity appears here.')}
@@ -162,9 +166,22 @@ function analytics(){return H('Analytics','Real telemetry collected during this 
 function settings(){return H('Settings','Appearance and deployment')+`<div class="g g2">${APP()}${C('Security','<p class=k>Admin authentication and private Tailscale pairing. Never expose the worker API publicly.</p>')}${C('Backup',`<div class=row>${B('Export shared settings','export')}${B('Import settings','import','',locked())}</div>`)}${C('Maintenance','<code>git pull --ff-only</code><p class=k>Stop streaming before updating. Recovery across controller reboot and two-step login are not implemented.</p>')}</div>`}
 const V=[()=>H('Overview','Production status across all machines',B('Open Live Studio','nav:1'))+'<div id=overview>'+overview()+'</div>',live,machines,game,players,audio,encoder,()=>pending('AI Studio','AI commentary and model integration',[['Provider','Ollama and OpenAI-compatible connection'],['Commentary','Tamil, English and Tanglish voices']]),()=>pending('Live Chat','Audience interaction',[['Live comments','YouTube OAuth connection and chat polling'],['Voting & commands','Vote and boost commands'],['Moderation','Rate limits and moderation']]),()=>pending('Content Studio','Recordings, highlights and Shorts',[['Library','Remote recording inventory and playback'],['Highlights','Detect and trim game highlights'],['Processing queue','Shorts export and metadata']]),analytics,settings];
 function state(){const s=status(),g=$('#gs');g.className='chip '+s;g.textContent='Stream '+s;$('#sf').innerHTML=`<span class=k>Primary machine</span><b>${esc(S.cluster?.active||'None')}</b>${chip(s)}`}
-function render(){state();$('#nav').innerHTML=NAV.map((n,i)=>`<button class="${i===S.page?'on':''}" data-a="nav:${i}" data-tip="${n}">${IC[i]}<span class=lb>${n}</span></button>`).join('');$('#tt').textContent=NAV[S.page];$('#view').innerHTML=(S.cluster?'':'<div class=notice>Controller unavailable · controls disabled</div>')+V[S.page]();if(S.page===1)$('#sk').value=S.key;updateTelemetry()}
-function updateTelemetry(){state();for(const [id,fn] of [['overview',overview],['machineRows',nodesMarkup],['liveMetrics',statsMarkup],['encMetrics',statsMarkup],['analytics',charts]]){const el=$('#'+id);if(el)el.innerHTML=fn()}if(S.page===1){const img=$('#previewimg');if(img&&S.preview&&running())img.src='/api/preview?t='+Date.now();for(const b of document.querySelectorAll('[data-a="start"]'))b.disabled=locked();for(const b of document.querySelectorAll('[data-a="stop"]'))b.disabled=!running()||S.busy;for(const b of document.querySelectorAll('[data-a="switch"]'))b.disabled=!running()||S.busy||S.cluster?.stopping}}
-async function refresh(){const before=running(),online=!!S.cluster,names=N().map(x=>x[0]).join();try{S.cluster=await request('/api/status');const n=active();for(const [k,v] of Object.entries({fps:n?.stats?.interval_fps,dup:n?.stats?.interval_dup_pct,drop:n?.stats?.interval_drop_pct,steal:n?.steal})){if(typeof v==='number')S.history[k]=[...(S.history[k]||[]),v].slice(-120)}if(!S.config){await loadConfig();render()}else if(!online||before!==running()||names!==N().map(x=>x[0]).join())render();else updateTelemetry()}catch(e){S.cluster=null;if(online)render();else updateTelemetry()}}
+function render(){state();$('#nav').innerHTML=NAV.map((n,i)=>`<button class="${i===S.page?'on':''}" data-a="nav:${i}" data-tip="${n}">${IC[i]}<span class=lb>${n}</span></button>`).join('');$('#tt').textContent=NAV[S.page];$('#view').innerHTML='<div id=connectionNotice>'+connectionNotice()+'</div>'+V[S.page]();if(S.page===1)$('#sk').value=S.key;updateTelemetry()}
+function connectionNotice(){return !S.cluster?'<div class=notice>Controller unavailable · '+esc(S.apiError||'Connecting…')+'</div>':S.configError?'<div class=notice>Controller connected; configuration unavailable · '+esc(S.configError)+' · Restart controller and preview gateway after updating both machines.</div>':''}
+function updateTelemetry(){state();const notice=$('#connectionNotice');if(notice)notice.innerHTML=connectionNotice();for(const [id,fn] of [['overview',overview],['machineRows',nodesMarkup],['liveMetrics',statsMarkup],['encMetrics',statsMarkup],['analytics',charts]]){const el=$('#'+id);if(el)el.innerHTML=fn()}if(S.page===1){const img=$('#previewimg');if(img&&S.preview&&running())img.src='/api/preview?t='+Date.now();for(const b of document.querySelectorAll('[data-a="start"]'))b.disabled=locked();for(const b of document.querySelectorAll('[data-a="stop"]'))b.disabled=!running()||S.busy;for(const b of document.querySelectorAll('[data-a="switch"]'))b.disabled=!running()||S.busy||S.cluster?.stopping}}
+async function refresh(){
+ if(S.refreshing||S.busy)return;
+ S.refreshing=true;
+ const before=running(),online=!!S.cluster,names=N().map(x=>x[0]).join(),hadConfig=!!S.config,oldConfigError=S.configError;
+ try{
+   try{const data=await request('/api/status');if(!data.nodes||typeof data.nodes!=='object'||!Array.isArray(data.events))throw Error('/api/status · Invalid response schema');S.cluster=data;S.apiError=''}
+   catch(e){S.cluster=null;S.apiError=e.message;if(online)render();else updateTelemetry();return}
+   const n=active();
+   for(const [k,v] of Object.entries({fps:n?.stats?.interval_fps,dup:n?.stats?.interval_dup_pct,drop:n?.stats?.interval_drop_pct,steal:n?.steal})){if(typeof v==='number')S.history[k]=[...(S.history[k]||[]),v].slice(-120)}
+   if(!S.config||S.configError){try{await loadConfig()}catch(e){S.configError=e.message}}
+   if(!online||before!==running()||names!==N().map(x=>x[0]).join()||hadConfig!==!!S.config||oldConfigError!==S.configError)render();else updateTelemetry()
+ }finally{S.refreshing=false}
+}
 function dl(obj,name){const u=URL.createObjectURL(new Blob([JSON.stringify(obj,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
 function pick(accept,cb){const i=document.createElement('input');i.type='file';i.accept=accept;i.onchange=()=>{if(i.files[0])Promise.resolve(cb(i.files[0])).catch(e=>toast(e.message))};i.click()}
 function readData(f){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})}

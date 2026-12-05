@@ -82,6 +82,18 @@ class Gateway(BaseHTTPRequestHandler):
 if __name__=="__main__":
     if os.environ.get("BV_PRIVATE_PREVIEW")!="1":
         raise SystemExit("Set BV_PRIVATE_PREVIEW=1 only for a private HTTPS preview or trusted local network")
+    # Confirm both upstream APIs before serving the Studio UI.
+    for path in ("/api/status","/api/config"):
+        c=http.client.HTTPConnection(ip,8090,timeout=5)
+        try:
+            c.request("GET",path,headers={"Authorization":upstream_auth})
+            r=c.getresponse()
+            if r.status!=200:
+                raise SystemExit("Controller "+path+" returned HTTP "+str(r.status)+". Stop old controller and restart bash cluster.sh.")
+            r.read(max_body+1)
+        except (OSError,http.client.HTTPException) as e:
+            raise SystemExit("Controller not reachable on port 8090. Start cluster.sh first.")
+        finally: c.close()
     with ThreadingHTTPServer(("0.0.0.0",8091),Gateway) as server:
         print("Admin-only gateway listening on 8091. Publish ONLY as private HTTPS.",flush=True)
         print("Username: admin",flush=True)

@@ -4,7 +4,7 @@ umask 077
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 MODE="${1:-preview}"
-case "$MODE" in preview|live) ;; *) echo 'Usage: scripts/stream.sh preview|live [preview-seconds]'; exit 2;; esac
+case "$MODE" in preview|live|relay) ;; *) echo 'Usage: scripts/stream.sh preview|live|relay [seconds; relay 0=continuous]' >&2; exit 2;; esac
 if [[ -f .env ]]; then
   set -a; source .env; set +a
 fi
@@ -12,7 +12,7 @@ fi
 case "${BATTLEVERSE_BENCH_AUDIO:-}" in
   "") ;;
   on|off)
-    [[ "$MODE" == preview ]] || { echo "Benchmark only supports local preview"; exit 2; }
+    [[ "$MODE" == preview || "$MODE" == relay ]] || { echo "Benchmark only supports preview or private relay" >&2; exit 2; }
     VIDEO_PRESET=ultrafast
     case "${BATTLEVERSE_BENCH_PROFILE:-1080p60}" in
       1080p60) VIDEO_BITRATE=17000k; VIDEO_HEIGHT=1920; VIDEO_FPS=60;;
@@ -41,6 +41,8 @@ GOP=$((VIDEO_FPS * 2))
 if [[ "$MODE" == live ]]; then
   [[ -n "${YOUTUBE_STREAM_KEY:-}" ]] || { echo 'Set YOUTUBE_STREAM_KEY in .env first'; exit 2; }
   [[ "${YOUTUBE_RTMPS_URL:-rtmps://a.rtmps.youtube.com/live2}" =~ ^rtmps://[a-zA-Z0-9.-]+(:[0-9]+)?/live2/?$ ]] || { echo 'Invalid RTMPS URL'; exit 2; }
+elif [[ "$MODE" == relay ]]; then
+  [[ "${2:-0}" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid relay duration" >&2; exit 2; }
 else
   [[ "${2:-15}" =~ ^[1-9][0-9]*$ ]] || { echo 'Preview duration must be a positive integer'; exit 2; }
 fi
@@ -96,6 +98,10 @@ BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
 ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
+elif [[ "$MODE" == relay ]]; then
+  LIMIT=()
+  if [[ "${2:-0}" != 0 ]]; then LIMIT=(-t "$2"); fi
+  ffmpeg "${ARGS[@]}" "${LIMIT[@]}" -f mpegts -mpegts_flags +resend_headers -muxdelay 0 -muxpreload 0 pipe:1 & ENCODER_PID=$!
 else
   echo 'Starting explicitly requested YouTube output. Check YouTube Studio for ingestion health.'
   ffmpeg "${ARGS[@]}" -f flv "${YOUTUBE_RTMPS_URL:-rtmps://a.rtmps.youtube.com/live2}/${YOUTUBE_STREAM_KEY}" 2>runtime/encoder.log & ENCODER_PID=$!

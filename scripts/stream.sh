@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 MODE="${1:-preview}"
 case "$MODE" in preview|live|relay) ;; *) echo 'Usage: scripts/stream.sh preview|live|relay [seconds; relay 0=continuous]' >&2; exit 2;; esac
-if [[ -f .env ]]; then
+if [[ "${BATTLEVERSE_CLUSTER:-0}" != 1 && -f .env ]]; then
   set -a; source .env; set +a
 fi
 # Benchmark overrides are process-local and never rewrite user settings.
@@ -76,7 +76,7 @@ if [[ "${AUDIO_SOURCE:-}" != silent ]] && command -v pactl >/dev/null && command
     if [[ -n "$SINK_MODULE" ]]; then export PULSE_SINK="$SINK_NAME"; AUDIO_SOURCE="$SINK_NAME.monitor"; fi
   fi
 fi
-if [[ "${BATTLEVERSE_BENCH_AUDIO:-}" == on && -z "$SINK_MODULE" ]]; then echo "Benchmark audio ON requires a working PulseAudio sink"; exit 1; fi
+if [[ ( "${BATTLEVERSE_BENCH_AUDIO:-}" == on || "${BATTLEVERSE_CLUSTER:-0}" == 1 ) && -z "$SINK_MODULE" ]]; then echo "Benchmark audio ON requires a working PulseAudio sink"; exit 1; fi
 if [[ "${AUDIO_SOURCE:-}" == auto || "${AUDIO_SOURCE:-}" == silent ]]; then AUDIO_SOURCE=; fi
 printf "%s\n" "${AUDIO_SOURCE:-silent}" > runtime/audio-source
 Xvfb "$DISPLAY" -screen 0 "${SIZE}x24" -nolisten tcp >runtime/xvfb.log 2>&1 & XVFB_PID=$!

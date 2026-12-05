@@ -7,7 +7,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'public/index.html').read_text(encoding='utf-8')
-settings = root / 'config/settings.json'
+settings = Path(os.environ['BATTLEVERSE_CLUSTER_SETTINGS']) if os.environ.get('BATTLEVERSE_CLUSTER_SETTINGS') else root / 'config/settings.json'
 encoded = ''
 if settings.exists():
     data = json.loads(settings.read_text(encoding='utf-8'))

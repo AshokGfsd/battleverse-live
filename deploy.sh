@@ -4,7 +4,6 @@ umask 077
 die(){ echo "ERROR: $*" >&2; exit 1; }
 step(){ printf '\n===== %s =====\n' "$*"; }
 trap 'echo "Deployment error at line $LINENO" >&2' ERR
-[[ $EUID != 0 ]] || die "Run as a regular Linux user with sudo access."
 [[ -r /etc/os-release ]] || die "Linux required."
 . /etc/os-release
 case " $ID ${ID_LIKE:-} " in *debian*|*ubuntu*) ;; *) die "Supported distributions: Debian/Ubuntu and apt-based derivatives.";; esac
@@ -17,15 +16,57 @@ BRANCH="${DEPLOY_BRANCH:-main}"
 [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && ((PORT>=1024 && PORT<=65535)) || die "Invalid ADMIN_PORT."
 [[ "$HOST" == 127.0.0.1 || "$HOST" == 0.0.0.0 ]] || die "Invalid ADMIN_HOST."
 [[ "$HOST" != 0.0.0.0 ]] || echo "WARNING: use only behind private HTTPS or a trusted VPN."
-command -v sudo >/dev/null || die "sudo required."
-sudo -v
-step "Install dependencies"
-sudo apt-get update
-sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl git ffmpeg xvfb xauth x11-utils python3 python3-websocket util-linux tmux procps iproute2 fonts-liberation pulseaudio pulseaudio-utils
+# Root bootstrap installs packages, then drops privileges permanently for the app.
+PACKAGES=(ca-certificates curl git ffmpeg xvfb xauth x11-utils python3 python3-websocket util-linux tmux procps iproute2 fonts-liberation pulseaudio pulseaudio-utils)
+if [[ $EUID == 0 ]]; then
+  step "Root bootstrap: install packages"
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
+  BOOT="$(mktemp -d /tmp/battleverse-bootstrap.XXXXXX)"
+  trap 'rm -rf -- "$BOOT"' EXIT
+  chmod 755 "$BOOT"
+  if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
+    if ! command -v google-chrome >/dev/null && ! command -v google-chrome-stable >/dev/null; then
+      curl -fL --retry 3 --proto '=https' https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o "$BOOT/chrome.deb"
+      chmod 644 "$BOOT/chrome.deb"
+      DEBIAN_FRONTEND=noninteractive apt-get install -y "$BOOT/chrome.deb"
+    fi
+  elif ! command -v chromium >/dev/null; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y chromium
+  fi
+  APP_USER=battleverse
+  if ! id "$APP_USER" >/dev/null 2>&1; then
+    useradd --create-home --shell /bin/bash "$APP_USER"
+  fi
+  [[ "$(id -u "$APP_USER")" != 0 ]] || die "Application account cannot be root."
+  APP_HOME="$(getent passwd "$APP_USER" | cut -d: -f6)"
+  [[ -n "$APP_HOME" && -d "$APP_HOME" ]] || die "Application user has no home directory."
+  DEFAULT_TARGET="$APP_HOME/battleverse-live"
+  [[ "$BRANCH" != pre-audio ]] || DEFAULT_TARGET="$APP_HOME/battleverse-live-pre-audio"
+  TARGET="${INSTALL_DIR:-$DEFAULT_TARGET}"
+  [[ "$TARGET" == /* ]] || die "INSTALL_DIR must be an absolute path when running as root."
+  install -m 700 -o "$APP_USER" -g "$(id -gn "$APP_USER")" "${BASH_SOURCE[0]}" "$BOOT/deploy.sh"
+  step "Run application setup as $APP_USER (no sudo privileges granted)"
+  echo "Install directory: $TARGET"
+  cd "$APP_HOME"
+  runuser -u "$APP_USER" -- env -i HOME="$APP_HOME" USER="$APP_USER" LOGNAME="$APP_USER" \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    BATTLEVERSE_DEPS_READY=1 INSTALL_DIR="$TARGET" DEPLOY_BRANCH="$BRANCH" \
+    BENCHMARK_SECONDS="$N" ADMIN_PORT="$PORT" ADMIN_HOST="$HOST" \
+    bash "$BOOT/deploy.sh"
+  exit 0
+fi
+if [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 ]]; then
+  command -v sudo >/dev/null || die "sudo required (or run the installer as root)."
+  sudo -v
+  step "Install dependencies"
+  sudo apt-get update
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
+fi
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "$HERE/scripts/stream.sh" && -f "$HERE/admin/server.py" ]]; then
+if [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f "$HERE/scripts/stream.sh" && -f "$HERE/admin/server.py" ]]; then
   cd "$HERE"
-elif [[ -f scripts/stream.sh && -f admin/server.py ]]; then
+elif [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f scripts/stream.sh && -f admin/server.py ]]; then
   :
 else
   TARGET="${INSTALL_DIR:-$HOME/battleverse-live}"
@@ -37,6 +78,7 @@ else
   cd "$TARGET"
 fi
 ROOT="$PWD"
+if [[ "${BATTLEVERSE_DEPS_READY:-0}" == 1 && "$(git branch --show-current)" != "$BRANCH" ]]; then die "Existing checkout is on another branch; choose a separate INSTALL_DIR."; fi
 BRANCH="$(git branch --show-current)"
 [[ "$BRANCH" == main || "$BRANCH" == pre-audio ]] || die "Use main or pre-audio."
 [[ -f scripts/stream.sh && -f admin/server.py ]] || die "Invalid checkout."
@@ -65,7 +107,7 @@ for name in google-chrome google-chrome-stable chromium chromium-browser; do
   bin="$(command -v "$name" || true)"
   if [[ -n "$bin" ]] && try_browser "$bin"; then break; fi
 done
-if [[ -z "$BROWSER" ]]; then
+if [[ -z "$BROWSER" && "${BATTLEVERSE_DEPS_READY:-0}" != 1 ]]; then
   if [[ "$(dpkg --print-architecture)" == amd64 ]]; then
     curl -fL --retry 3 --proto '=https' https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o "$WORK/chrome.deb"
     chmod 755 "$WORK"; chmod 644 "$WORK/chrome.deb"
@@ -225,6 +267,7 @@ step "Deployment complete"
 echo "Branch: $BRANCH"
 echo "Admin: http://127.0.0.1:$PORT (use private HTTPS port preview or SSH tunnel remotely)"
 echo "Username: admin"
+echo "Application Linux user: $(id -un)"
 printf 'Password command: cd %q && cat runtime/admin.password\n' "$ROOT"
 echo "Benchmark report: $OUT/report.json"
 echo "Latest report: $ROOT/runtime/deploy-report.json"

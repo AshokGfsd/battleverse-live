@@ -13,7 +13,14 @@ case "${BATTLEVERSE_BENCH_AUDIO:-}" in
   "") ;;
   on|off)
     [[ "$MODE" == preview ]] || { echo "Benchmark only supports local preview"; exit 2; }
-    VIDEO_BITRATE=17000k; VIDEO_PRESET=ultrafast; VIDEO_HEIGHT=1920; VIDEO_FPS=60
+    VIDEO_PRESET=ultrafast
+    case "${BATTLEVERSE_BENCH_PROFILE:-1080p60}" in
+      1080p60) VIDEO_BITRATE=17000k; VIDEO_HEIGHT=1920; VIDEO_FPS=60;;
+      1440p60) VIDEO_BITRATE=34000k; VIDEO_HEIGHT=2560; VIDEO_FPS=60;;
+      4k30) VIDEO_BITRATE=42000k; VIDEO_HEIGHT=3840; VIDEO_FPS=30;;
+      4k60) VIDEO_BITRATE=50000k; VIDEO_HEIGHT=3840; VIDEO_FPS=60;;
+      *) echo "Invalid benchmark profile"; exit 2;;
+    esac
     export BATTLEVERSE_BENCH_AUDIO VIDEO_HEIGHT VIDEO_FPS
     if [[ "$BATTLEVERSE_BENCH_AUDIO" == off ]]; then AUDIO_SOURCE=silent; else AUDIO_SOURCE=auto; fi
     ;;
@@ -24,7 +31,7 @@ VIDEO_PRESET="${VIDEO_PRESET:-ultrafast}"
 DISPLAY_NUMBER="${DISPLAY_NUMBER:-97}"
 VIDEO_HEIGHT="${VIDEO_HEIGHT:-1920}"
 VIDEO_FPS="${VIDEO_FPS:-60}"
-case "$VIDEO_HEIGHT" in 1280) VIDEO_WIDTH=720;; 1920) VIDEO_WIDTH=1080;; 2560) VIDEO_WIDTH=1440;; *) echo "Invalid VIDEO_HEIGHT"; exit 2;; esac
+case "$VIDEO_HEIGHT" in 1280) VIDEO_WIDTH=720;; 1920) VIDEO_WIDTH=1080;; 2560) VIDEO_WIDTH=1440;; 3840) VIDEO_WIDTH=2160;; *) echo "Invalid VIDEO_HEIGHT"; exit 2;; esac
 [[ "$VIDEO_FPS" == 30 || "$VIDEO_FPS" == 60 ]] || { echo "Invalid VIDEO_FPS"; exit 2; }
 export VIDEO_HEIGHT VIDEO_FPS
 SIZE="${VIDEO_WIDTH}x${VIDEO_HEIGHT}"
@@ -39,6 +46,7 @@ else
 fi
 for cmd in python3 Xvfb ffmpeg xdpyinfo flock; do command -v "$cmd" >/dev/null || { echo "Missing: $cmd"; exit 1; }; done
 BROWSER="${CHROMIUM_BIN:-}"
+if [[ -n "${BATTLEVERSE_BENCH_AUDIO:-}" && -n "${BATTLEVERSE_BENCH_BROWSER:-}" ]]; then BROWSER="$BATTLEVERSE_BENCH_BROWSER"; fi
 if [[ -z "$BROWSER" ]]; then BROWSER="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"; fi
 [[ -n "$BROWSER" ]] || { echo 'Install Chromium'; exit 1; }
 mkdir -p runtime recordings
@@ -87,7 +95,7 @@ if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else 
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
 ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
-  ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y recordings/preview.mp4 & ENCODER_PID=$!
+  ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
 else
   echo 'Starting explicitly requested YouTube output. Check YouTube Studio for ingestion health.'
   ffmpeg "${ARGS[@]}" -f flv "${YOUTUBE_RTMPS_URL:-rtmps://a.rtmps.youtube.com/live2}/${YOUTUBE_STREAM_KEY}" 2>runtime/encoder.log & ENCODER_PID=$!

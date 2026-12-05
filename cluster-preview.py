@@ -39,8 +39,8 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def forward(self,method):
         # Never forward worker registration or any other endpoint.
-        allowed={"/","/api/status"} if method=="GET" else {"/api/control"}
-        if self.path not in allowed:
+        allowed={"/","/legacy","/api/status","/api/config","/api/preview"} if method=="GET" else {"/api/control"}
+        if self.path.split("?",1)[0] not in allowed:
             self.response(404,b"Not found"); return
         supplied=self.headers.get("Authorization","")
         if not hmac.compare_digest(supplied.encode(),auth.encode()):

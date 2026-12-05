@@ -12,12 +12,47 @@ POLL=3
 LEASE=18
 STALE=12
 MAX_BODY=8*1024*1024
-PROFILES={"1080p60":(1920,60,17000),"1440p60":(2560,60,34000),"4k30":(3840,30,42000),"4k60":(3840,60,50000)}
+PROFILES={"720p60":(1280,60,8000),"1080p60":(1920,60,17000),"1440p60":(2560,60,34000),"4k30":(3840,30,42000),"4k60":(3840,60,50000)}
 NODE_RE=re.compile(r"^[a-zA-Z0-9_.-]{1,100}$")
 KEY_RE=re.compile(r"^[A-Za-z0-9_-]{8,200}$")
 def atomic_json(path,value):
     tmp=path.with_suffix(".tmp")
     tmp.write_text(json.dumps(value,ensure_ascii=False)); os.chmod(tmp,0o600); tmp.replace(path)
+DEFAULT_CFG={"mode":"thread","count":8,"threads":15,"spread":48,"speed":240,"radius":32,"time":55,"minutes":10,"boost":1,"quality":3,"fx":True,"trails":True,"sound":True,"rotation":False,"auto":True,"bounce":True,"demo":False}
+MODES=("thread","shield","territory","blade","gravity","rope","bomb","energy","shrink")
+def defaults():
+    return {"cfg":DEFAULT_CFG.copy(),"roster":[{"id":i,"name":n,"color":c,"image":"","enabled":True,"radius":0,"speedScale":1} for i,(n,c) in enumerate(zip(("Osimhen","Ronaldo","Irankunda","Messi","Arif Aiman","Shomurodov","Güler","Ederson"),("#ff5278","#edf4ff","#38dfcb","#5998ff","#ffd467","#b68aff","#57e58a","#ff9d52")))]}
+def sanitize(x):
+    if not valid_settings(x): raise ValueError("Expected cfg and roster")
+    cfg=DEFAULT_CFG.copy()
+    for k in cfg:
+        v=x["cfg"].get(k)
+        if type(v) is type(cfg[k]): cfg[k]=v
+    if cfg["mode"] not in MODES: raise ValueError("Unknown game mode")
+    for k,lo,hi in (("count",2,8),("threads",3,30),("spread",10,100),("speed",100,500),("radius",17,45),("time",20,180),("minutes",1,60),("boost",.5,2)):
+        v=x["cfg"].get(k,cfg[k])
+        if type(v) not in (float,int) or not lo<=v<=hi: raise ValueError("Invalid "+k)
+        cfg[k]=v if k=="boost" else int(v)
+    rr=[]
+    for i,q in enumerate(x["roster"]):
+        if not isinstance(q,dict): raise ValueError("Invalid player")
+        name=q.get("name","Player "+str(i+1)); color=q.get("color","#ffffff"); image=q.get("image","")
+        if not isinstance(name,str) or not 1<=len(name)<=60 or not isinstance(color,str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",color): raise ValueError("Invalid player name or color")
+        if not isinstance(image,str) or len(image)>850000 or (image and not re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",image)): raise ValueError("Invalid image")
+        rad=q.get("radius",0); speed=q.get("speedScale",1)
+        if type(rad) not in (int,float) or not 0<=rad<=45 or type(speed) not in (int,float) or not .5<=speed<=1.5: raise ValueError("Invalid player radius or speed")
+        rr.append({"id":i,"name":name,"color":color,"image":image,"enabled":q.get("enabled") is not False,"radius":rad,"speedScale":speed})
+    if sum(p["enabled"] for p in rr)<2: raise ValueError("Enable at least two players")
+    for q in defaults()["roster"][len(rr):]: rr.append(dict(q,enabled=False))
+    return {"cfg":cfg,"roster":rr}
+def audio_config(x):
+    if not isinstance(x,dict): raise ValueError("Expected audio configuration")
+    out={"bgm_enabled":x.get("bgm_enabled") is True}
+    for k,v in (("bgm_volume",.22),("sfx_volume",.65)):
+        a=x.get(k,v)
+        if type(a) not in (int,float) or not 0<=a<=1: raise ValueError("Invalid volume")
+        out[k]=a
+    return out
 def valid_settings(x):
     return isinstance(x,dict) and isinstance(x.get("cfg"),dict) and isinstance(x.get("roster"),list) and 2<=len(x["roster"])<=8
 def equal(a,b):
@@ -49,7 +84,12 @@ class Cluster:
         self.profile="4k60"
         self.key=None
         self.auto=True
-        self.settings=persisted_settings()
+        self.settings=sanitize(persisted_settings() or defaults())
+        try: self.audio=audio_config(json.loads((RUN/"audio.json").read_text()))
+        except (OSError,ValueError): self.audio=audio_config({})
+        self.preview=False
+        self.snapshot=None
+        self.game_cmd=None
         self.events=[]
         self.last_switch=0
         self.epoch=secrets.token_hex(12)
@@ -62,7 +102,7 @@ class Cluster:
         return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"]), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
     def assign(self,k,now):
         self.active=k; self.run_id=secrets.token_hex(16); self.stopping=False; self.target=None; self.last_switch=now
-        self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
+        self.snapshot=None; self.game_cmd=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
     def tick(self,now):
         if self.active:
             n=self.nodes.get(self.active)
@@ -106,12 +146,19 @@ class Cluster:
             n["good"]=min(10,n["good"]+1) if healthy else 0
             bad=n["steal"]>=20 or (n["state"]=="running" and ((n["stats"]["interval_dup_pct"] or 0)>5 or (n["stats"]["interval_drop_pct"] or 0)>5 or (n["stats"]["interval_fps"] is not None and n["stats"]["interval_fps"]<PROFILES[self.profile][1]*.90)))
             n["bad"]=min(20,n["bad"]+1) if bad else 0
+            for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
             self.nodes[k]=n
+            if k==self.active and m.get("running_id")==self.run_id:
+                snap=m.get("snapshot")
+                if self.preview and isinstance(snap,str) and len(snap)<500000 and re.fullmatch(r"[A-Za-z0-9+/=]+",snap): self.snapshot=snap
+                if self.game_cmd and m.get("command_ack")==self.game_cmd["id"]:
+                    self.note("Game command "+self.game_cmd["command"]+": "+str(m.get("command_result","unknown"))[:100]); self.game_cmd=None
             self.tick(now)
             if k==self.active and self.want and not self.stopping:
                 reply={"action":"run","id":self.run_id,"lease":LEASE}
                 if m.get("running_id")!=self.run_id:
-                    reply.update(profile=self.profile,key=self.key,settings=self.settings)
+                    reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio)
+                reply.update(preview=self.preview,game=self.game_cmd)
                 return reply
             # Explicit stop also fences a worker left over from a controller restart.
             return {"action":"stop","id":self.run_id if k==self.active else m.get("running_id")}
@@ -120,7 +167,7 @@ class Cluster:
             now=time.monotonic(); self.tick(now)
             action=m.get("action")
             if action=="stop":
-                self.want=False; self.target=None
+                self.want=False; self.target=None; self.preview=False; self.snapshot=None; self.game_cmd=None
                 if self.active: self.stopping=True; self.note("Operator requested stop.")
                 else: self.key=None
             elif action=="start":
@@ -142,9 +189,24 @@ class Cluster:
                 self.note("Operator requested switch; waiting for old encoder stop.")
             elif action=="settings":
                 if self.active or self.want: raise ValueError("Stop stream before changing roster")
-                x=m.get("settings")
-                if not valid_settings(x): raise ValueError("Expected exported game settings with cfg and 2–8 roster entries")
+                x=sanitize(m.get("settings"))
                 atomic_json(RUN/"settings.json",x); self.settings=x; self.note("Shared game settings updated.")
+            elif action=="audio":
+                if self.active or self.want: raise ValueError("Stop stream before changing audio")
+                x=audio_config(m.get("audio")); x["bgm_enabled"]=False
+                settings=sanitize(m.get("settings"))
+                atomic_json(RUN/"audio.json",x); atomic_json(RUN/"settings.json",settings); self.audio=x; self.settings=settings
+                self.note("Shared audio settings saved.")
+            elif action=="preview":
+                if not self.active: raise ValueError("Start stream first")
+                self.preview=m.get("enabled") is True
+                if not self.preview: self.snapshot=None
+            elif action=="game":
+                if not self.active or self.stopping: raise ValueError("No active stream")
+                if self.game_cmd: raise ValueError("Previous game command pending")
+                command=m.get("command")
+                if command not in ("pause","resume","next","restart_round","new_championship"): raise ValueError("Unknown game command")
+                self.game_cmd={"id":secrets.token_hex(8),"command":command}; self.note("Game command queued: "+command)
             else: raise ValueError("Unknown action")
             return self.status()
     def status(self):
@@ -175,7 +237,14 @@ def controller(ip):
             self.send_header("Content-Length","0"); self.end_headers(); return False
         def do_GET(self):
             if not self.auth(admin): return
-            if self.path=="/": self.reply(200,(ROOT/"cluster.html").read_bytes(),"text/html; charset=utf-8")
+            if self.path=="/": self.reply(200,(ROOT/("studio.html" if (ROOT/"studio.html").exists() else "cluster.html")).read_bytes(),"text/html; charset=utf-8")
+            elif self.path=="/legacy": self.reply(200,(ROOT/"cluster.html").read_bytes(),"text/html; charset=utf-8")
+            elif self.path=="/api/config":
+                with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio})
+            elif self.path.split("?",1)[0]=="/api/preview":
+                with cluster.lock: snap=cluster.snapshot if cluster.preview and cluster.active and not cluster.stopping else None
+                if snap: self.reply(200,base64.b64decode(snap),"image/jpeg")
+                else: self.reply(404,{"error":"No snapshot available"})
             elif self.path=="/api/status": self.reply(200,cluster.status())
             else: self.reply(404,{"error":"Not found"})
         def do_POST(self):
@@ -231,7 +300,32 @@ class Worker:
         self.log=ROOT/"runtime/encoder.log"
         self.settings=RUN/"worker-settings.json"
         self.ready=False
+        self.preview=False; self.last_snapshot=0
+        self.command_ack=None; self.command_result=None
+        self.prev_net=self.net_total(); self.net_time=time.monotonic()
+        self.prev_busy=self.cpu_busy()
         self.check_ready()
+    def net_total(self):
+        return sum(int(x.split(":")[1].split()[i]) for x in Path("/proc/net/dev").read_text().splitlines()[2:] if x.split(":")[0].strip()!="lo" for i in (0,8))
+    def cpu_busy(self):
+        a=list(map(int,Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+        return sum(a),sum(a[:3])+a[5]+a[6]
+    def cdp(self,method,params):
+        import websocket
+        from urllib.parse import urlsplit
+        with urllib.request.urlopen("http://127.0.0.1:9231/json/list",timeout=1) as r: pages=json.load(r)
+        page=next(x for x in pages if x.get("type")=="page" and x.get("url","").endswith("/runtime/broadcast.html"))
+        url=page["webSocketDebuggerUrl"]; parsed=urlsplit(url)
+        if parsed.scheme!="ws" or parsed.hostname!="127.0.0.1" or parsed.port!=9231: raise ValueError("Invalid CDP target")
+        ws=websocket.create_connection(url,timeout=1.5,suppress_origin=True,http_no_proxy=["localhost","127.0.0.1"])
+        try:
+            ws.send(json.dumps({"id":1,"method":method,"params":params}))
+            while True:
+                msg=json.loads(ws.recv())
+                if msg.get("id")==1:
+                    if msg.get("error") or msg.get("result",{}).get("exceptionDetails"): raise ValueError("CDP rejected")
+                    return msg.get("result",{})
+        finally: ws.close()
     def check_ready(self):
         import shutil
         self.browser=shutil.which("google-chrome") or shutil.which("chromium")
@@ -257,12 +351,13 @@ class Worker:
                     self.error="Cannot confirm encoder process group stopped"
                     return False
         self.stopped=self.id or assignment or self.stopped
-        self.p=None; self.id=None; self.oldstats={}; self.lease=0
+        self.p=None; self.id=None; self.oldstats={}; self.lease=0; self.preview=False; self.command_ack=None
         return True
     def start(self,m):
         p=m.get("profile"); key=m.get("key")
         if not self.ready or p not in PROFILES or not isinstance(key,str) or not KEY_RE.fullmatch(key): raise ValueError("Invalid start or missing dependencies")
         h,fps,rate=PROFILES[p]
+        self.profile=p
         if subprocess.run(["flock","-n",str(ROOT/"runtime/stream.lock"),"true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
             raise ValueError("Existing local stream holds lock")
         if self.log.exists(): self.log.unlink()
@@ -270,6 +365,9 @@ class Worker:
         for k in list(env):
             if k.startswith("BATTLEVERSE_BENCH_") or k in ("BATTLEVERSE_CDP_PORT","DISPLAY_NUMBER","YOUTUBE_STREAM_KEY","AUDIO_SOURCE","BATTLEVERSE_CLUSTER_SETTINGS"): env.pop(k,None)
         env.update(BATTLEVERSE_CLUSTER="1",YOUTUBE_STREAM_KEY=key,YOUTUBE_RTMPS_URL="rtmps://a.rtmps.youtube.com/live2",VIDEO_HEIGHT=str(h),VIDEO_FPS=str(fps),VIDEO_BITRATE=str(rate)+"k",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",CHROMIUM_BIN=self.browser)
+        env["BATTLEVERSE_CDP_PORT"]="9231"
+        atomic_json(RUN/"worker-audio.json",audio_config(m.get("audio",{})))
+        env["BATTLEVERSE_CLUSTER_AUDIO"]=str(RUN/"worker-audio.json")
         if m.get("settings") is not None:
             if not valid_settings(m["settings"]): raise ValueError("Invalid shared game settings")
             atomic_json(self.settings,m["settings"]); env["BATTLEVERSE_CLUSTER_SETTINGS"]=str(self.settings)
@@ -297,7 +395,21 @@ class Worker:
             stats={}; state="idle"
             # Refuse to become candidate when an external local stream holds its lock.
             if subprocess.run(["flock","-n",str(ROOT/"runtime/stream.lock"),"true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode: state="blocked"
-        return {"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
+        a=self.cpu_busy(); usage=100*(a[1]-self.prev_busy[1])/max(1,a[0]-self.prev_busy[0]); self.prev_busy=a
+        memory={l.split(":")[0]:int(l.split()[1]) for l in Path("/proc/meminfo").read_text().splitlines() if l.startswith(("MemTotal:","MemAvailable:"))}
+        ram=100*(1-memory["MemAvailable"]/memory["MemTotal"])
+        import shutil
+        disk=shutil.disk_usage(ROOT); net=self.net_total()
+        mbps=max(0,net-self.prev_net)*8/1e6/max(.1,t-self.net_time); self.prev_net=net; self.net_time=t
+        snapshot=None
+        if self.p and self.preview and state=="running" and t-self.last_snapshot>=3:
+            self.last_snapshot=t
+            try:
+                height=PROFILES[self.profile][0]
+                result=self.cdp("Page.captureScreenshot",{"format":"jpeg","quality":45,"clip":{"x":0,"y":0,"width":height*9//16,"height":height,"scale":.25}})
+                snapshot=result.get("data")
+            except Exception: pass
+        return {"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):
         print("Worker registered as "+self.node+"; polling controller.",flush=True)
         while True:
@@ -315,7 +427,17 @@ class Worker:
                             self.error="Encoder startup failed"
                             self.stopped=m.get("id")
                             self.id=None
-                    if self.p and self.id==m.get("id"): self.lease=time.monotonic()+min(LEASE,max(1,number(m.get("lease"),1)))
+                    if self.p and self.id==m.get("id"):
+                        self.lease=time.monotonic()+min(LEASE,max(1,number(m.get("lease"),1)))
+                        self.preview=m.get("preview") is True
+                        game=m.get("game")
+                        if game and game.get("id")!=self.command_ack:
+                            commands={"pause":"paused=true;syncPause()","resume":"paused=false;syncPause()","next":"$('next').click()","restart_round":"$('restart').click()","new_championship":"newChamp()"}
+                            try:
+                                self.cdp("Runtime.evaluate",{"expression":commands[game["command"]],"returnByValue":True})
+                                self.command_result="applied"
+                            except Exception: self.command_result="failed; browser not ready"
+                            self.command_ack=game["id"]
                 else:
                     self.stop(m.get("id"))
             except (OSError,ValueError,KeyError,TypeError,urllib.error.URLError) as e:

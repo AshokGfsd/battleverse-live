@@ -18,7 +18,7 @@ height = int(os.environ.get('VIDEO_HEIGHT', '1920'))
 if height not in (1280,1920,2560,3840): raise SystemExit('Unsupported video height')
 audio_settings = dict(bgm_enabled=False,bgm_volume=.22,sfx_volume=.65)
 try:
-    audio_settings.update(json.loads((root/'config/audio.json').read_text()))
+    audio_settings.update(json.loads(Path(os.environ.get('BATTLEVERSE_CLUSTER_AUDIO',str(root/'config/audio.json'))).read_text()))
 except FileNotFoundError:
     pass
 

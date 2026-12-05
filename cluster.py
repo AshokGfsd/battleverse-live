@@ -151,7 +151,7 @@ class Cluster:
             bad=n["steal"]>=20 or (n["state"]=="running" and ((n["stats"]["interval_dup_pct"] or 0)>5 or (n["stats"]["interval_drop_pct"] or 0)>5 or (n["stats"]["interval_fps"] is not None and n["stats"]["interval_fps"]<PROFILES[self.profile][1]*.90)))
             n["bad"]=min(20,n["bad"]+1) if bad else 0
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
-            n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix") else None
+            n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix","pulse-mix","bgm-error") else None
             self.nodes[k]=n
             if k==self.active and m.get("running_id")==self.run_id:
                 gs=game_state(m.get("game_state"))
@@ -472,7 +472,14 @@ class Worker:
             except Exception: pass
         audio_path=None
         if self.p:
-            try: audio_path=(ROOT/"runtime/audio-path").read_text().strip()
+            try:
+                audio_path=(ROOT/"runtime/audio-path").read_text().strip()
+                if audio_path=="pulse-mix":
+                    try:
+                        pid=int((ROOT/"runtime/bgm-player.pid").read_text().strip())
+                        stat=Path("/proc",str(pid),"stat").read_text().rsplit(")",1)[1].split()
+                        if stat[0] in ("Z","X") or int(stat[2])!=self.p.pid: audio_path="bgm-error"
+                    except (OSError,ValueError,IndexError): audio_path="bgm-error"
             except OSError: pass
         return {"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):

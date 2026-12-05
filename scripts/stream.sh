@@ -56,12 +56,14 @@ exec 9>runtime/stream.lock
 flock -n 9 || { echo 'A stream is already running'; exit 1; }
 export DISPLAY=":$DISPLAY_NUMBER"
 if xdpyinfo >/dev/null 2>&1; then echo 'Display already in use; choose another DISPLAY_NUMBER'; exit 1; fi
-XVFB_PID= BROWSER_PID= ENCODER_PID= SINK_MODULE=
+XVFB_PID= BROWSER_PID= ENCODER_PID= BGM_PID= SINK_MODULE=
+rm -f runtime/bgm-player.pid runtime/audio-path runtime/bgm.log
 SINK_NAME="battleverse_${DISPLAY_NUMBER}"
 cleanup() {
-  for pid in "$ENCODER_PID" "$BROWSER_PID" "$XVFB_PID"; do
+  for pid in "$ENCODER_PID" "$BGM_PID" "$BROWSER_PID" "$XVFB_PID"; do
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
   done
+  rm -f runtime/bgm-player.pid
   if [[ -n "$SINK_MODULE" ]]; then pactl unload-module "$SINK_MODULE" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
@@ -112,18 +114,33 @@ fi
 sleep 4
 kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi
-BGM_INPUT=()
-AUDIO_MAP=(-map 1:a:0)
+# Keep just one live audio clock/input in the video encoder.
+# The independent MP3 player writes into the same dedicated PulseAudio sink
+# as browser SFX. A stalled/exited player cannot hold the video muxer open.
 AUDIO_PATH=pulse
 [[ -n "${AUDIO_SOURCE:-}" ]] || AUDIO_PATH=silent
 if [[ -n "$BGM_FILE" ]]; then
-  BGM_INPUT=(-thread_queue_size 64 -stream_loop -1 -re -i "$BGM_FILE")
-  AUDIO_MAP=(-filter_complex "[1:a]aresample=44100,aformat=channel_layouts=stereo[sfx];[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=$BGM_VOLUME[bgm];[sfx][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[aout]" -map '[aout]')
-  AUDIO_PATH=ffmpeg-mix
+  ffmpeg -hide_banner -nostdin -loglevel warning -re -stream_loop -1 \
+    -i "$BGM_FILE" -vn -sn -dn -af "volume=$BGM_VOLUME" \
+    -c:a pcm_s16le -ar 44100 -ac 2 -f pulse -device "$SINK_NAME" \
+    -name BattleVerse-BGM -stream_name BackgroundMusic BattleVerse-BGM \
+    >runtime/bgm.log 2>&1 &
+  BGM_PID=$!
+  printf '%s\n' "$BGM_PID" > runtime/bgm-player.pid
+  sleep 1
+  if kill -0 "$BGM_PID" 2>/dev/null; then
+    AUDIO_PATH=pulse-mix
+  else
+    wait "$BGM_PID" || true
+    BGM_PID=
+    rm -f runtime/bgm-player.pid
+    AUDIO_PATH=bgm-error
+    echo 'BGM player failed; video continues with game audio. See runtime/bgm.log.' >&2
+  fi
 fi
 printf '%s\n' "$AUDIO_PATH" > runtime/audio-path
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" "${BGM_INPUT[@]}" -map 0:v:0 "${AUDIO_MAP[@]}" -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
 elif [[ "$MODE" == relay ]]; then

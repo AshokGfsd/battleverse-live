@@ -11,7 +11,7 @@ PORT=8090
 POLL=3
 LEASE=18
 STALE=12
-MAX_BODY=8*1024*1024
+MAX_BODY=16*1024*1024
 PROFILES={"720p60":(1280,60,8000),"1080p60":(1920,60,17000),"1440p60":(2560,60,34000),"4k30":(3840,30,42000),"4k60":(3840,60,50000)}
 NODE_RE=re.compile(r"^[a-zA-Z0-9_.-]{1,100}$")
 KEY_RE=re.compile(r"^[A-Za-z0-9_-]{8,200}$")
@@ -157,7 +157,7 @@ class Cluster:
             if k==self.active and self.want and not self.stopping:
                 reply={"action":"run","id":self.run_id,"lease":LEASE}
                 if m.get("running_id")!=self.run_id:
-                    reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio)
+                    reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio,bgm=base64.b64encode((RUN/'bgm.mp3').read_bytes()).decode() if self.audio['bgm_enabled'] and (RUN/'bgm.mp3').is_file() else None)
                 reply.update(preview=self.preview,game=self.game_cmd)
                 return reply
             # Explicit stop also fences a worker left over from a controller restart.
@@ -193,10 +193,25 @@ class Cluster:
                 atomic_json(RUN/"settings.json",x); self.settings=x; self.note("Shared game settings updated.")
             elif action=="audio":
                 if self.active or self.want: raise ValueError("Stop stream before changing audio")
-                x=audio_config(m.get("audio")); x["bgm_enabled"]=False
+                x=audio_config(m.get("audio"))
+                if x["bgm_enabled"] and not (RUN/"bgm.mp3").is_file(): raise ValueError("Upload MP3 first")
                 settings=sanitize(m.get("settings"))
                 atomic_json(RUN/"audio.json",x); atomic_json(RUN/"settings.json",settings); self.audio=x; self.settings=settings
                 self.note("Shared audio settings saved.")
+            elif action=="bgm":
+                if self.active or self.want: raise ValueError("Stop stream before changing BGM")
+                data=m.get("data")
+                if data is None:
+                    (RUN/"bgm.mp3").unlink(missing_ok=True)
+                    self.audio["bgm_enabled"]=False
+                    atomic_json(RUN/"audio.json",self.audio)
+                else:
+                    if not isinstance(data,str) or len(data)>5600000: raise ValueError("MP3 maximum 4 MiB")
+                    try: raw=base64.b64decode(data,validate=True)
+                    except Exception: raise ValueError("Invalid MP3 data")
+                    if not 0<len(raw)<=4*1024*1024 or not (raw.startswith(b"ID3") or (len(raw)>2 and raw[0]==255 and raw[1]&224==224)): raise ValueError("MP3 required")
+                    tmp=RUN/"bgm.tmp"; tmp.write_bytes(raw); os.chmod(tmp,0o600); tmp.replace(RUN/"bgm.mp3")
+                self.note("Shared BGM updated.")
             elif action=="preview":
                 if not self.active: raise ValueError("Start stream first")
                 self.preview=m.get("enabled") is True
@@ -227,7 +242,7 @@ def controller(ip):
             self.send_header("Content-Type",typ)
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
             self.send_header("Content-Length",str(len(body)))
             self.end_headers(); self.wfile.write(body)
         def auth(self,expected):
@@ -240,7 +255,7 @@ def controller(ip):
             if self.path=="/": self.reply(200,(ROOT/("studio.html" if (ROOT/"studio.html").exists() else "cluster.html")).read_bytes(),"text/html; charset=utf-8")
             elif self.path=="/legacy": self.reply(200,(ROOT/"cluster.html").read_bytes(),"text/html; charset=utf-8")
             elif self.path=="/api/config":
-                with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio})
+                with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio,"bgm_present":(RUN/"bgm.mp3").is_file()})
             elif self.path.split("?",1)[0]=="/api/preview":
                 with cluster.lock: snap=cluster.snapshot if cluster.preview and cluster.active and not cluster.stopping else None
                 if snap: self.reply(200,base64.b64decode(snap),"image/jpeg")
@@ -316,7 +331,7 @@ class Worker:
         with urllib.request.urlopen("http://127.0.0.1:9231/json/list",timeout=1) as r: pages=json.load(r)
         page=next(x for x in pages if x.get("type")=="page" and x.get("url","").endswith("/runtime/broadcast.html"))
         url=page["webSocketDebuggerUrl"]; parsed=urlsplit(url)
-        if parsed.scheme!="ws" or parsed.hostname!="127.0.0.1" or parsed.port!=9231: raise ValueError("Invalid CDP target")
+        if parsed.scheme!="ws" or parsed.hostname not in ("127.0.0.1","localhost") or parsed.port!=9231: raise ValueError("Invalid CDP target")
         ws=websocket.create_connection(url,timeout=1.5,suppress_origin=True,http_no_proxy=["localhost","127.0.0.1"])
         try:
             ws.send(json.dumps({"id":1,"method":method,"params":params}))
@@ -368,6 +383,13 @@ class Worker:
         env["BATTLEVERSE_CDP_PORT"]="9231"
         atomic_json(RUN/"worker-audio.json",audio_config(m.get("audio",{})))
         env["BATTLEVERSE_CLUSTER_AUDIO"]=str(RUN/"worker-audio.json")
+        env["BATTLEVERSE_CLUSTER_BGM"]="cluster-bgm.mp3"
+        target=ROOT/"runtime/cluster-bgm.mp3"
+        if m.get("bgm"):
+            raw=base64.b64decode(m["bgm"],validate=True)
+            if len(raw)>4*1024*1024: raise ValueError("BGM too large")
+            target.write_bytes(raw); os.chmod(target,0o600)
+        else: target.unlink(missing_ok=True)
         if m.get("settings") is not None:
             if not valid_settings(m["settings"]): raise ValueError("Invalid shared game settings")
             atomic_json(self.settings,m["settings"]); env["BATTLEVERSE_CLUSTER_SETTINGS"]=str(self.settings)

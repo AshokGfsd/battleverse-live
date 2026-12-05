@@ -24,7 +24,7 @@ upstream_auth=basic(password_file.read_text().strip())
 # New gateway credential, separate from the controller credential.
 password=secrets.token_urlsafe(32)
 auth=basic(password)
-max_body=8*1024*1024
+max_body=16*1024*1024
 class Gateway(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def response(self,status,body=b"",typ="text/plain; charset=utf-8",challenge=False):
@@ -34,7 +34,7 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(body)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
     def forward(self,method):

@@ -10,6 +10,7 @@ if ! python3 -c "import websocket" >/dev/null 2>&1; then
   sudo -n apt-get update && sudo -n apt-get install -y python3-websocket
 fi
 python3 -m unittest discover -s tests -p test_cluster.py
+python3 -m unittest discover -s tests -p test_studio.py
 exec 8>runtime/dual.lock
 flock -n 8 || { echo "Stop the existing dual-node/relay session first."; exit 1; }
 for c in python3 ffmpeg Xvfb xdpyinfo pactl pulseaudio tailscale; do command -v "$c" >/dev/null || { echo "Missing $c; run existing deploy/quality-check setup first."; exit 1; }; done

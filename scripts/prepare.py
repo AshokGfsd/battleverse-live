@@ -78,7 +78,7 @@ function bvSetAudio(a,version='') {
   if (BV_AUDIO.bgm_enabled) {
     if (!bvMusic.src || (version && bvMusicVersion!==version)) {
       bvMusicVersion=version;
-      bvMusic.src='bgm.mp3?v='+encodeURIComponent(version||Date.now());
+      bvMusic.src=__BVBGM__+'?v='+encodeURIComponent(version||Date.now());
     }
     bvMusic.play().catch(()=>{});
   } else bvMusic.pause();
@@ -99,7 +99,7 @@ $('exit').style.display = 'none';
 const clean = document.createElement('style');
 clean.textContent = 'html,body{margin:0;overflow:hidden;background:#000}.stream .screen{width:100vw;height:100vh;aspect-ratio:auto}.stream .stage{height:100vh;gap:0}';
 document.head.append(clean);
-'''.replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded)).replace('BENCH_SOUND', ('cfg.sound='+('true' if bench_audio=='on' else 'false')+';') if bench_audio else '')
+'''.replace('__BVBGM__',json.dumps(os.environ.get('BATTLEVERSE_CLUSTER_BGM','bgm.mp3'))).replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded)).replace('BENCH_SOUND', ('cfg.sound='+('true' if bench_audio=='on' else 'false')+';') if bench_audio else '')
 sound_engine = (root / 'scripts/game-sfx.js').read_text(encoding='utf-8')
 patch(marker,insert+'\n'+sound_engine+'\n'+marker+'\nbvSetAudio(BV_AUDIO, '+json.dumps(str((root/'runtime/bgm.mp3').stat().st_mtime_ns) if (root/'runtime/bgm.mp3').exists() else '')+');')
 output = root / 'runtime/broadcast.html'

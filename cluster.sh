@@ -12,6 +12,8 @@ fi
 python3 -m unittest discover -s tests -p test_cluster.py
 python3 -m unittest discover -s tests -p test_studio.py
 python3 -m unittest discover -s tests -p test_ai_director.py
+python3 -m unittest discover -s tests -p test_live_controls.py
+bash -n scripts/stream.sh
 exec 8>runtime/dual.lock
 flock -n 8 || { echo "Stop the existing dual-node/relay session first."; exit 1; }
 for c in python3 ffmpeg Xvfb xdpyinfo pactl pulseaudio tailscale; do command -v "$c" >/dev/null || { echo "Missing $c; run existing deploy/quality-check setup first."; exit 1; }; done

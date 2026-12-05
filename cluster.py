@@ -106,7 +106,7 @@ class Cluster:
         return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"]), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
     def assign(self,k,now):
         self.active=k; self.run_id=secrets.token_hex(16); self.stopping=False; self.target=None; self.last_switch=now
-        self.snapshot=None; self.game_cmd=None; self.game_state=None; self.game_seen=0; self.director.output=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
+        self.snapshot=None; self.game_cmd=None; self.last_game_command=None; self.game_state=None; self.game_seen=0; self.director.output=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
     def tick(self,now):
         if self.active:
             n=self.nodes.get(self.active)

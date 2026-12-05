@@ -145,10 +145,15 @@ def primary_job(s,job):
     env.update(BATTLEVERSE_BENCH_AUDIO="on",BATTLEVERSE_BENCH_PROFILE=profile)
     browser=shutil.which("google-chrome") or shutil.which("chromium")
     if browser: env["BATTLEVERSE_BENCH_BROWSER"]=browser
+    # FFmpeg inherits a blocking socket, not Python timeout-mode O_NONBLOCK.
+    s.setblocking(True)
     # stdout contains encoded MPEG-TS only; stderr retains encoder statistics.
     rc,elapsed=execute(["bash","scripts/stream.sh","relay",str(n)],log,None if n==0 else n+90,stdout=s.fileno(),env=env)
     try: s.shutdown(socket.SHUT_WR)
     except OSError: pass
+    if n==0:
+        print("Live primary exited:",rc,flush=True)
+        return None
     st=stats(log)
     fps=PROFILES[profile][2]
     passed=rc==0 and n>0 and st["frames"]==n*fps and st["speed"] is not None and st["speed"]>=.95 and st["dup"] is not None and st["drop"] is not None and st["dup"]/(n*fps)<=.01 and st["drop"]/(n*fps)<=.01 and elapsed<=n+20
@@ -163,6 +168,7 @@ def relay_job(s,profile,n,key=None):
     args=["ffmpeg","-hide_banner","-nostdin","-loglevel","warning","-stats","-f","mpegts","-i","pipe:0","-map","0:v:0","-map","0:a:0","-c","copy"]
     if key: args+=["-f","flv","rtmps://a.rtmps.youtube.com/live2/"+key]
     else: args+=["-movflags","+faststart","-y",str(path)]
+    s.setblocking(True)
     rc,elapsed=execute(args,log,None if key else n+100,stdin=s.fileno(),stdout=subprocess.DEVNULL)
     if key: print("Relay exit:",rc,flush=True); return
     return report_video(path,n,profile,rc,elapsed)

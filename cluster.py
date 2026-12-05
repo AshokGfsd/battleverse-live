@@ -198,6 +198,15 @@ def controller(ip):
     print("Private Tailscale only. Do not publish this HTTP port.",flush=True)
     server=ThreadingHTTPServer((ip,PORT),Handler)
     server.serve_forever()
+def group_alive(pgid):
+    # Zombies cannot send video, but can keep a process group ID alive.
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit(): continue
+        try:
+            tail=(p/"stat").read_text().rsplit(")",1)[1].split()
+            if int(tail[2])==pgid and tail[0] not in ("Z","X"): return True
+        except (OSError,ValueError,IndexError): pass
+    return False
 def cpu():
     a=list(map(int,Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
     return sum(a),a[7]
@@ -237,19 +246,16 @@ class Worker:
                 except ProcessLookupError: pass
                 self.p.wait(timeout=5)
             except ProcessLookupError: pass
-            # Check process group (children must be gone before acknowledging).
-            try:
-                os.killpg(self.p.pid,0)
+            # Acknowledge only after all live processes in the encoder group have stopped.
+            if group_alive(self.p.pid):
                 try: os.killpg(self.p.pid,signal.SIGKILL)
                 except ProcessLookupError: pass
                 for _ in range(20):
+                    if not group_alive(self.p.pid): break
                     time.sleep(.1)
-                    try: os.killpg(self.p.pid,0)
-                    except ProcessLookupError: break
                 else:
                     self.error="Cannot confirm encoder process group stopped"
                     return False
-            except ProcessLookupError: pass
         self.stopped=self.id or assignment or self.stopped
         self.p=None; self.id=None; self.oldstats={}; self.lease=0
         return True
@@ -257,6 +263,8 @@ class Worker:
         p=m.get("profile"); key=m.get("key")
         if not self.ready or p not in PROFILES or not isinstance(key,str) or not KEY_RE.fullmatch(key): raise ValueError("Invalid start or missing dependencies")
         h,fps,rate=PROFILES[p]
+        if subprocess.run(["flock","-n",str(ROOT/"runtime/stream.lock"),"true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+            raise ValueError("Existing local stream holds lock")
         if self.log.exists(): self.log.unlink()
         env=os.environ.copy()
         for k in list(env):
@@ -265,10 +273,10 @@ class Worker:
         if m.get("settings") is not None:
             if not valid_settings(m["settings"]): raise ValueError("Invalid shared game settings")
             atomic_json(self.settings,m["settings"]); env["BATTLEVERSE_CLUSTER_SETTINGS"]=str(self.settings)
-        self.id=m["id"]; self.stopped=None
         self.error=""; self.oldstats={}; self.launched=time.monotonic()
         with (RUN/"worker.log").open("wb") as f:
             self.p=subprocess.Popen(["bash","scripts/stream.sh","live"],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=f,stderr=f,start_new_session=True)
+        self.id=m["id"]; self.stopped=None
     def report(self):
         t=time.monotonic()
         if self.p and self.p.poll() is not None:
@@ -300,9 +308,13 @@ class Worker:
                 with urllib.request.urlopen(req,timeout=4) as r: m=json.loads(r.read(MAX_BODY))
                 if m.get("action")=="run":
                     if self.p and self.id!=m.get("id"):
-                        self.stop()
+                        if not self.stop(): raise ValueError("Previous encoder still active")
                     if not self.p and self.stopped!=m.get("id"):
-                        self.start(m)
+                        try: self.start(m)
+                        except (ValueError,OSError,KeyError):
+                            self.error="Encoder startup failed"
+                            self.stopped=m.get("id")
+                            self.id=None
                     if self.p and self.id==m.get("id"): self.lease=time.monotonic()+min(LEASE,max(1,number(m.get("lease"),1)))
                 else:
                     self.stop(m.get("id"))

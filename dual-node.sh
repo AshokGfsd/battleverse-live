@@ -13,7 +13,8 @@ if [[ -z "$ROLE" ]]; then
   read -r ROLE </dev/tty
 fi
 case "$ROLE" in 1|encoder) ROLE=encoder;; 2|renderer) ROLE=renderer;; *) die "Choose 1 or 2";; esac
-if [[ $EUID == 0 ]]; then PRIV=(); else PRIV=(sudo -n); "${PRIV[@]}" true || die "Passwordless sudo or root required for installing dependencies"; fi
+if [[ $EUID == 0 ]]; then PRIV=(); else PRIV=(sudo -n); fi
+if [[ "${DUAL_DEPS_READY:-0}" != 1 && $EUID != 0 ]]; then "${PRIV[@]}" true || die "Passwordless sudo or root required for installing dependencies"; fi
 if [[ "${DUAL_DEPS_READY:-0}" != 1 ]]; then
   echo "Installing required packages for $ROLE"
   "${PRIV[@]}" apt-get update
@@ -83,8 +84,9 @@ PROFILES={"1":(1080,1920,60,17000),"2":(1440,2560,60,34000),"3":(2160,3840,30,42
 PROBE=256*1024*1024
 PROCS=[]
 def ask(prompt):
-    with open("/dev/tty","r+") as tty:
-        tty.write(prompt); tty.flush()
+    with open("/dev/tty","w") as output:
+        output.write(prompt); output.flush()
+    with open("/dev/tty","r") as tty:
         s=tty.readline()
         if not s: raise EOFError("Terminal closed")
         return s.strip()
@@ -151,6 +153,20 @@ def last_stats(path):
     def val(pattern,default=None):
         m=re.search(pattern,last); return float(m.group(1)) if m else default
     return {"frames":val(r"frame=\s*(\d+)"),"fps":val(r"fps=\s*([\d.]+)"),"dup":val(r"dup=\s*(\d+)",0 if lines else None),"drop":val(r"drop=\s*(\d+)",0 if lines else None),"speed":val(r"speed=\s*([\d.]+)x")}
+def wait_progress(p,log,timeout=None):
+    start=time.monotonic(); last=0
+    while p.poll() is None:
+        now=time.monotonic()
+        if timeout is not None and now-start>timeout:
+            stop(p); return 124
+        if now-last>=5:
+            last=now
+            try:
+                st=last_stats(log)
+                if st["frames"] is not None: print("Progress:",json.dumps(st),flush=True)
+            except OSError: pass
+        time.sleep(.5)
+    return p.returncode
 def stats_monitor(path):
     f=path.open("wb")
     try: return popen(["vmstat","1"],stdout=f,stderr=subprocess.DEVNULL)
@@ -193,8 +209,7 @@ def encoder_job(s,job,key=None):
     try:
         with log.open("wb") as f:
             p=popen(args,stdin=s.fileno(),stdout=subprocess.DEVNULL,stderr=f)
-            try: rc=p.wait(timeout=None if key else job["seconds"]+90)
-            except subprocess.TimeoutExpired: stop(p); rc=124
+            rc=wait_progress(p,log,None if key else job["seconds"]+90)
     finally: stop(monitor)
     elapsed=time.monotonic()-start
     if key: print("Live encoder exited:",rc,flush=True); return None
@@ -253,8 +268,7 @@ def renderer_job(s,job,chrome):
         monitor=stats_monitor(work/"cpu.log")
         with (work/"capture.log").open("wb") as f:
             cap=popen(args,env=env,stdout=s.fileno(),stderr=f)
-            try: rc=cap.wait(timeout=None if seconds is None else seconds+75)
-            except subprocess.TimeoutExpired: stop(cap); rc=124
+            rc=wait_progress(cap,work/"capture.log",None if seconds is None else seconds+75)
         try: s.shutdown(socket.SHUT_WR)
         except OSError: pass
         stop(monitor)

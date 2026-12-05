@@ -167,7 +167,7 @@ The sound engine now uses an original C-major pentatonic motif, soft sine/triang
 
 ## One-command deployment and audio A/B benchmark
 
-Run as a non-root sudo-enabled Debian/Ubuntu user:
+Run as root or as a non-root sudo-enabled Debian/Ubuntu user:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AshokGfsd/battleverse-live/main/deploy.sh -o deploy.sh
@@ -175,3 +175,5 @@ DEPLOY_BRANCH=main bash deploy.sh
 ```
 
 Inside an up-to-date checkout simply run `bash deploy.sh`. Installs dependencies, checks a sandbox-enabled browser, runs unit tests and two local 60-second 1080x1920 60fps recordings (silent AAC versus actual game SFX captured through PulseAudio, BGM disabled for isolation). The legacy branch uses original game tones for its audio-ON test only; normal legacy behavior is unchanged. Benchmark settings are process-local, and existing key, roster, saved audio settings and admin password are preserved. Results: `runtime/deploy-report.json` and recordings/benchmark-*; reports verify audio peak as well as frame timing, speed and CPU steal. Performance warnings do not silently lower quality. The admin starts in tmux after at least one valid preview; no automatic YouTube transmission. Use `ADMIN_HOST=0.0.0.0 bash deploy.sh` only behind an authenticated private HTTPS proxy. Optional: BENCHMARK_SECONDS=120, ADMIN_PORT=8089, INSTALL_DIR=/path. Debian/Ubuntu with working browser sandbox and sudo required; not all containers/ARM distributions support automatic browser installation. Keep Codespaces for development testing, not production hosting.
+
+Root execution installs dependencies as root and creates/reuses the unprivileged `battleverse` account (no sudo rights added). It then installs into `/home/battleverse/battleverse-live` for main or `/home/battleverse/battleverse-live-pre-audio` for pre-audio by default. Existing root-owned checkouts are not moved or modified. Use a separate accessible INSTALL_DIR if needed. For root installs, use `runuser -u battleverse -- tmux ls` to inspect sessions. Browser sandbox stays enabled; unsupported sandbox environments stop with diagnostics.

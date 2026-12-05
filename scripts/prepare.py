@@ -64,9 +64,21 @@ patch("own=grid[iy*gridN+ix];p.hp=","own=grid[iy*gridN+ix];if(own>=0&&own!==p.id
 patch("function vote(id){votes[id]++;","function vote(id){bvSound('vote',players.find(p=>p.id===id)?.x??360);votes[id]++;")
 patch("phase='running';phaseTime=0;acc=0;}if(phase==='running')","phase='running';phaseTime=0;acc=0;bvSound('start');}if(phase==='running')")
 patch("function update(dt){if(paused)return;","function update(dt){if(paused)return;bvAudioTick();")
+# Optional AI overlay: plain canvas text and allowlisted next-round mode only.
+patch("function nextRound(){if(champEnd){newChamp();return;}if(cfg.rotation)nextGame();else start();}","function nextRound(){if(champEnd){newChamp();return;}if(BV_AI_MODE&&MODES.some(m=>m.id===BV_AI_MODE)){cfg.mode=BV_AI_MODE;BV_AI_MODE=null;start();}else if(cfg.rotation)nextGame();else start();}")
+patch("ctx.restore();footer();}","ctx.restore();footer();if(BV_AI_TEXT&&performance.now()<BV_AI_UNTIL){rect(22,126,676,38,'#101722eb',8);txt(fit(BV_AI_TEXT,642,15),360,145,15,'#e9f4ed','center',700);}}")
 marker = 'setupGames();syncControls();resize();start();requestAnimationFrame(loop);'
 insert = '''
 const BV_QUALITY = __BVQ__;
+let BV_AI_TEXT='',BV_AI_UNTIL=0,BV_AI_MODE=null;
+window.bvAIState=()=>({phase,mode:mode.id,battle,winner:winner===null?'':roster[winner]?.name||'',reason,players:players.map(p=>({name:p.name,alive:p.alive,wins:wins[p.id]}))});
+window.bvAIApply=x=>{
+  if(!x){BV_AI_TEXT='';BV_AI_MODE=null;return false;}
+  if(typeof x.commentary!=='string'||x.battle!==battle)return false;
+  BV_AI_TEXT=x.commentary.slice(0,140);BV_AI_UNTIL=performance.now()+20000;
+  BV_AI_MODE=typeof x.next_mode==='string'&&MODES.some(m=>m.id===x.next_mode)?x.next_mode:null;
+  return true;
+};
 let BV_AUDIO = AUDIO_SETTINGS;
 const bvMusic = new Audio();
 bvMusic.loop = true;

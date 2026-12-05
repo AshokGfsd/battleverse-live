@@ -72,6 +72,8 @@ def persisted_settings():
                 if valid_settings(x) and len(json.dumps(x).encode())<MAX_BODY-65536: return x
             except Exception: pass
     return None
+from ai_director import Director, game_state
+
 class Cluster:
     def __init__(self):
         self.lock=threading.RLock()
@@ -90,6 +92,7 @@ class Cluster:
         self.preview=False
         self.snapshot=None
         self.game_cmd=None
+        self.director=Director(); self.game_state=None; self.game_seen=0
         self.events=[]
         self.last_switch=0
         self.epoch=secrets.token_hex(12)
@@ -102,7 +105,7 @@ class Cluster:
         return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"]), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
     def assign(self,k,now):
         self.active=k; self.run_id=secrets.token_hex(16); self.stopping=False; self.target=None; self.last_switch=now
-        self.snapshot=None; self.game_cmd=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
+        self.snapshot=None; self.game_cmd=None; self.game_state=None; self.game_seen=0; self.director.output=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
     def tick(self,now):
         if self.active:
             n=self.nodes.get(self.active)
@@ -149,6 +152,8 @@ class Cluster:
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
             self.nodes[k]=n
             if k==self.active and m.get("running_id")==self.run_id:
+                gs=game_state(m.get("game_state"))
+                if gs: self.game_state=gs; self.game_seen=now
                 snap=m.get("snapshot")
                 if self.preview and isinstance(snap,str) and len(snap)<500000 and re.fullmatch(r"[A-Za-z0-9+/=]+",snap): self.snapshot=snap
                 if self.game_cmd and m.get("command_ack")==self.game_cmd["id"]:
@@ -158,7 +163,8 @@ class Cluster:
                 reply={"action":"run","id":self.run_id,"lease":LEASE}
                 if m.get("running_id")!=self.run_id:
                     reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio,bgm=base64.b64encode((RUN/'bgm.mp3').read_bytes()).decode() if self.audio['bgm_enabled'] and (RUN/'bgm.mp3').is_file() else None)
-                reply.update(preview=self.preview,game=self.game_cmd)
+                reply.update(preview=self.preview,game=self.game_cmd,ai_enabled=self.director.enabled,ai_output=self.director.payload(self.run_id))
+                if self.director.enabled and now>=self.director.next_at: self.director.launch(self)
                 return reply
             # Explicit stop also fences a worker left over from a controller restart.
             return {"action":"stop","id":self.run_id if k==self.active else m.get("running_id")}
@@ -187,6 +193,10 @@ class Cluster:
                 if not choices: raise ValueError("No healthy standby")
                 self.target=choices[0]; self.auto=True; self.stopping=True
                 self.note("Operator requested switch; waiting for old encoder stop.")
+            elif action in ("ai_save","ai_enable"):
+                self.director.change(m); self.note("AI director settings updated" if action=="ai_save" else "AI director "+("enabled" if self.director.enabled else "disabled"))
+            elif action=="ai_test":
+                if not self.director.launch(self,test=True): raise ValueError("AI request already running")
             elif action=="settings":
                 if self.active or self.want: raise ValueError("Stop stream before changing roster")
                 x=sanitize(m.get("settings"))
@@ -227,7 +237,7 @@ class Cluster:
     def status(self):
         with self.lock:
             now=time.monotonic(); self.tick(now)
-            return {"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster()
     token=secret_file("pair.token"); password=secret_file("admin.password")
@@ -315,7 +325,7 @@ class Worker:
         self.log=ROOT/"runtime/encoder.log"
         self.settings=RUN/"worker-settings.json"
         self.ready=False
-        self.preview=False; self.last_snapshot=0
+        self.preview=False; self.last_snapshot=0; self.ai_enabled=False; self.ai_output_id=None; self.ai_state=None; self.ai_state_time=0
         self.command_ack=None; self.command_result=None
         self.prev_net=self.net_total(); self.net_time=time.monotonic()
         self.prev_busy=self.cpu_busy()
@@ -366,7 +376,7 @@ class Worker:
                     self.error="Cannot confirm encoder process group stopped"
                     return False
         self.stopped=self.id or assignment or self.stopped
-        self.p=None; self.id=None; self.oldstats={}; self.lease=0; self.preview=False; self.command_ack=None
+        self.p=None; self.id=None; self.oldstats={}; self.lease=0; self.preview=False; self.command_ack=None; self.ai_enabled=False; self.ai_output_id=None; self.ai_state=None; self.ai_state_time=0
         return True
     def start(self,m):
         p=m.get("profile"); key=m.get("key")
@@ -424,6 +434,12 @@ class Worker:
         disk=shutil.disk_usage(ROOT); net=self.net_total()
         mbps=max(0,net-self.prev_net)*8/1e6/max(.1,t-self.net_time); self.prev_net=net; self.net_time=t
         snapshot=None
+        if self.p and self.ai_enabled and state=="running" and t-self.ai_state_time>=6:
+            self.ai_state_time=t
+            try:
+                v=self.cdp("Runtime.evaluate",{"expression":"window.bvAIState()","returnByValue":True})
+                self.ai_state=game_state(v.get("result",{}).get("value"))
+            except Exception: self.ai_state=None
         if self.p and self.preview and state=="running" and t-self.last_snapshot>=3:
             self.last_snapshot=t
             try:
@@ -431,7 +447,7 @@ class Worker:
                 result=self.cdp("Page.captureScreenshot",{"format":"jpeg","quality":45,"clip":{"x":0,"y":0,"width":height*9//16,"height":height,"scale":.25}})
                 snapshot=result.get("data")
             except Exception: pass
-        return {"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
+        return {"game_state":self.ai_state if self.ai_enabled and self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):
         print("Worker registered as "+self.node+"; polling controller.",flush=True)
         while True:
@@ -452,6 +468,14 @@ class Worker:
                     if self.p and self.id==m.get("id"):
                         self.lease=time.monotonic()+min(LEASE,max(1,number(m.get("lease"),1)))
                         self.preview=m.get("preview") is True
+                        self.ai_enabled=m.get("ai_enabled") is True
+                        out=m.get("ai_output") if self.ai_enabled else None
+                        aid=out.get("id") if isinstance(out,dict) else None
+                        if aid!=self.ai_output_id:
+                            try:
+                                self.cdp("Runtime.evaluate",{"expression":"window.bvAIApply("+json.dumps(out,ensure_ascii=True)+")","returnByValue":True})
+                                self.ai_output_id=aid
+                            except Exception: pass
                         game=m.get("game")
                         if game and game.get("id")!=self.command_ack:
                             commands={"pause":"paused=true;syncPause()","resume":"paused=false;syncPause()","next":"$('next').click()","restart_round":"$('restart').click()","new_championship":"newChamp()"}

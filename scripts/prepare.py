@@ -22,6 +22,9 @@ try:
 except FileNotFoundError:
     pass
 
+bench_audio = os.environ.get('BATTLEVERSE_BENCH_AUDIO', '')
+if bench_audio:
+    audio_settings.update(bgm_enabled=False, sfx_volume=.65 if bench_audio=='on' else 0)
 def patch(old, new):
     global source
     if source.count(old) != 1:
@@ -87,6 +90,7 @@ if (PAYLOAD) {
   const imported = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(PAYLOAD), c => c.charCodeAt(0))));
   cfg = validate(imported.cfg); roster = validRoster(imported.roster);
 } else { cfg.sound=true; cfg.radius=32; }
+BENCH_SOUND
 cfg.quality = BV_QUALITY;
 cfg.auto = true;
 cfg.demo = false;
@@ -95,7 +99,7 @@ $('exit').style.display = 'none';
 const clean = document.createElement('style');
 clean.textContent = 'html,body{margin:0;overflow:hidden;background:#000}.stream .screen{width:100vw;height:100vh;aspect-ratio:auto}.stream .stage{height:100vh;gap:0}';
 document.head.append(clean);
-'''.replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded))
+'''.replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded)).replace('BENCH_SOUND', ('cfg.sound='+('true' if bench_audio=='on' else 'false')+';') if bench_audio else '')
 sound_engine = (root / 'scripts/game-sfx.js').read_text(encoding='utf-8')
 patch(marker,insert+'\n'+sound_engine+'\n'+marker+'\nbvSetAudio(BV_AUDIO, '+json.dumps(str((root/'runtime/bgm.mp3').stat().st_mtime_ns) if (root/'runtime/bgm.mp3').exists() else '')+');')
 output = root / 'runtime/broadcast.html'

@@ -164,3 +164,14 @@ The smoke test uses mocked Web Audio nodes, not real playback; the actual audio 
 ### Melodic SFX update
 
 The sound engine now uses an original C-major pentatonic motif, soft sine/triangle plucks, gentle attacks and longer decays. Bounce, collisions and cuts advance the motif; reward, countdown, elimination and champion events use short musical phrases. Harsh noise and bass impact sweeps are removed. The global event spacing is 105 ms for ordinary cues, and the voice cap is 28. The existing SFX volume and BGM controls are unchanged. Try SFX 45–60%, BGM off initially. Restart the broadcast to load the new engine. The sound is event-driven, not a continuous background music track. Actual playback must still be assessed from a local preview.
+
+## One-command deployment and audio A/B benchmark
+
+Run as a non-root sudo-enabled Debian/Ubuntu user:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AshokGfsd/battleverse-live/main/deploy.sh -o deploy.sh
+DEPLOY_BRANCH=main bash deploy.sh
+```
+
+Inside an up-to-date checkout simply run `bash deploy.sh`. Installs dependencies, checks a sandbox-enabled browser, runs unit tests and two local 60-second 1080x1920 60fps recordings (silent AAC versus actual game SFX captured through PulseAudio, BGM disabled for isolation). The legacy branch uses original game tones for its audio-ON test only; normal legacy behavior is unchanged. Benchmark settings are process-local, and existing key, roster, saved audio settings and admin password are preserved. Results: `runtime/deploy-report.json` and recordings/benchmark-*; reports verify audio peak as well as frame timing, speed and CPU steal. Performance warnings do not silently lower quality. The admin starts in tmux after at least one valid preview; no automatic YouTube transmission. Use `ADMIN_HOST=0.0.0.0 bash deploy.sh` only behind an authenticated private HTTPS proxy. Optional: BENCHMARK_SECONDS=120, ADMIN_PORT=8089, INSTALL_DIR=/path. Debian/Ubuntu with working browser sandbox and sudo required; not all containers/ARM distributions support automatic browser installation. Keep Codespaces for development testing, not production hosting.

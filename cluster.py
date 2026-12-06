@@ -86,7 +86,7 @@ class Cluster:
         self.run_id=None
         self.stopping=False
         self.target=None
-        self.profile="4k60"
+        self.profile="1080p60"
         self.key=None
         self.auto=True
         self.settings=sanitize(persisted_settings() or defaults())

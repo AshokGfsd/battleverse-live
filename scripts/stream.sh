@@ -84,7 +84,7 @@ if backend not in ("browser","separate"):raise SystemExit("Invalid BGM backend")
 print(int(a["bgm_enabled"] is True),v,backend)
 PY
 )
-  if [[ "$BGM_ENABLED" == 1 ]]; then
+  if [[ "$BGM_ENABLED" == 1 || ( "$MODE" == live && -n "${BV_LIVE_BGM_CONTROL:-}" && -n "${BATTLEVERSE_CLUSTER_PLAYLIST:-}" ) ]]; then
     if [[ -n "${BATTLEVERSE_CLUSTER_PLAYLIST:-}" ]]; then
       first_track="$(python3 bgm_playlist.py check "$BATTLEVERSE_CLUSTER_PLAYLIST")"
       BGM_FILE="$ROOT/runtime/$first_track"

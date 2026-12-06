@@ -17,7 +17,7 @@ try:audio.update(json.loads(Path(os.environ.get("BATTLEVERSE_CLUSTER_AUDIO",str(
 except FileNotFoundError:pass
 external=os.environ.get("BATTLEVERSE_EXTERNAL_BGM")=="1"
 bgm_tracks=[os.environ.get("BATTLEVERSE_CLUSTER_BGM","bgm.mp3")]
-if os.environ.get("BATTLEVERSE_CLUSTER_PLAYLIST") and audio.get("bgm_enabled"):
+if os.environ.get("BATTLEVERSE_CLUSTER_PLAYLIST") and (audio.get("bgm_enabled") or os.environ.get("BV_LIVE_BGM_CONTROL")):
     from bgm_playlist import playback_paths
     bgm_tracks=playback_paths(root,os.environ["BATTLEVERSE_CLUSTER_PLAYLIST"])
 bench=os.environ.get("BATTLEVERSE_BENCH_AUDIO","")
@@ -59,6 +59,8 @@ values={"__AUDIO__":js(audio),"__SETTINGS__":js(data),"__CINE__":js(cine),"__QUA
 # One substitution pass: user-provided text cannot become a template placeholder.
 import re
 bridge=re.sub("|".join(map(re.escape,values)),lambda m:values[m.group(0)],bridge)
+# The broadcast bridge is evaluated before the first game frame.
+bridge+="\n"+(root/"scripts/live-controls.js").read_text()+"\n"
 # Render no faster than the encoder FPS; physics keeps its own fixed timestep.
 fps=int(os.environ.get("VIDEO_FPS","60"))
 if fps not in (30,60):raise SystemExit("Unsupported video fps")

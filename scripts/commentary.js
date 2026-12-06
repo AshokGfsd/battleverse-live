@@ -30,6 +30,7 @@ function cue(event,parts=[],priority=2,maxAge=900,gap=0){
  voice.play().catch(()=>{if(Q.serial===serial){Q.errors++;done();}});
  setTimeout(()=>{if(Q.serial===serial&&Q.cur&&voice.paused){Q.skipped++;done();}},maxAge);
 }
+window.bvStopCommentary=cmReset;
 window.bvCommentaryState=()=>({engine:'cached-neural',available:Object.keys(bank).length>0,playing:!!Q.cur,played:Q.played,skipped:Q.skipped,errors:Q.errors,last_start_ms:Q.lastDelay});
 const LN={go:()=> 'go',f4:()=> 'f4',sudden:()=> 'sudden',crit:n=>['crit',n],boost:n=>['boost',n],vote:n=>['vote',n]};
 function P(x,pr){const a=Array.isArray(x)?x:[x];cue(a[0],a.slice(1),pr,850,a[0]==='crit'?5000:a[0]==='boost'?2000:0);}

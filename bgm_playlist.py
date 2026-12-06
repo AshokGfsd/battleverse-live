@@ -178,10 +178,57 @@ def play(root,path,volume,sink):
             try:child.wait(timeout=3)
             except subprocess.TimeoutExpired:child.kill();child.wait()
 
+
+def play_live(root,path,sink,control):
+    """Independent live BGM process; edits never restart the video encoder."""
+    items=playback_paths(root,path)
+    if not re.fullmatch(r"battleverse_[0-9]+",sink):raise ValueError("Invalid sink")
+    def stop(*_):raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+    idx=0;serial="";child=None;volume=None;began=0.;offset=0.;fails=0
+    def terminate():
+        nonlocal child
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:child.wait(timeout=2)
+            except subprocess.TimeoutExpired:child.kill();child.wait()
+        child=None
+    try:
+        while True:
+            try:
+                c=json.loads(control.read_text())
+                enabled=c["enabled"] is True;v=float(c["volume"])
+                if not 0<=v<=1:raise ValueError("Invalid gain")
+            except (OSError,ValueError,KeyError,TypeError):
+                time.sleep(.25);continue
+            if c.get("serial","")!=serial:
+                serial=c["serial"];track=c.get("track")
+                target=(idx+1)%len(items) if track=="next" else (idx-1)%len(items) if track=="previous" else next((i for i,x in enumerate(items) if x.endswith("/"+str(track)+".mp3")),idx)
+                terminate();idx=target;offset=0.;fails=0
+            if child is not None and child.poll() is not None:
+                fails=fails+1 if child.returncode else 0
+                child=None;idx=(idx+1)%len(items);offset=0.
+                if fails>=len(items):time.sleep(2);fails=0
+            if child is not None and (not enabled or v<=0 or v!=volume):
+                # Keep approximately the same musical position across a gain change.
+                offset+=max(0.,time.monotonic()-began)
+                terminate()
+            if enabled and v>0 and child is None:
+                args=["ffmpeg","-hide_banner","-nostdin","-loglevel","warning","-re"]
+                if offset>0:args+=["-ss",str(round(offset,3))]
+                args+=["-i",str(root/"runtime"/items[idx]),"-vn","-sn","-dn","-af","volume="+str(v),"-c:a","pcm_s16le","-ar","44100","-ac","2","-f","pulse","-device",sink,"-name","BattleVerse-BGM","-stream_name","BackgroundMusic","BattleVerse-BGM"]
+                child=subprocess.Popen(args,stdin=subprocess.DEVNULL);began=time.monotonic();volume=v
+                print("Live BGM track %d/%d gain %.2f"%(idx+1,len(items),v),flush=True)
+            time.sleep(.25)
+    except KeyboardInterrupt:pass
+    finally:terminate()
+
 if __name__=="__main__":
     root=Path(__file__).resolve().parent
     if len(sys.argv)==3 and sys.argv[1]=="check":
         print(playback_paths(root,sys.argv[2])[0])
     elif len(sys.argv)==5 and sys.argv[1]=="play":
-        play(root,sys.argv[2],float(sys.argv[3]),sys.argv[4])
+        control=os.environ.get("BV_LIVE_BGM_CONTROL")
+        if control:play_live(root,sys.argv[2],sys.argv[4],Path(control))
+        else:play(root,sys.argv[2],float(sys.argv[3]),sys.argv[4])
     else:raise SystemExit("bgm_playlist.py check MANIFEST | play MANIFEST VOLUME SINK")

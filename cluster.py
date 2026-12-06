@@ -192,7 +192,14 @@ class Cluster:
                 if self.preview and isinstance(snap,str) and len(snap)<500000 and re.fullmatch(r"[A-Za-z0-9+/=]+",snap): self.snapshot=snap
                 if self.game_cmd and m.get("command_ack")==self.game_cmd["id"]:
                     result=str(m.get("command_result","unknown"))[:100]
-                    self.last_game_command={**self.game_cmd,"result":result}
+                    self.last_game_command={k:v for k,v in self.game_cmd.items() if k not in ("settings","audio")}; self.last_game_command["result"]=result
+                    if self.game_cmd["command"] in ("apply_settings","apply_audio") and result=="applied":
+                        try:
+                            proposed=self.game_cmd["settings"]
+                            if self.game_cmd["command"]=="apply_audio":
+                                atomic_json(RUN/"audio.json",self.game_cmd["audio"]); self.audio=self.game_cmd["audio"]
+                            atomic_json(RUN/"settings.json",proposed); self.settings=proposed
+                        except OSError:self.note("Live command accepted; persistent save failed")
                     if self.game_cmd["command"]=="set_mode" and result=="applied":
                         self.settings["cfg"]["mode"]=self.game_cmd["mode"]
                         self.settings["cfg"]["rotation"]=False
@@ -261,16 +268,33 @@ class Cluster:
             elif action=="ai_test":
                 if not self.director.launch(self,test=True): raise ValueError("AI request already running")
             elif action=="settings":
-                if self.active or self.want: raise ValueError("Stop stream before changing roster")
                 x=sanitize(m.get("settings"))
-                atomic_json(RUN/"settings.json",x); self.settings=x; self.note("Shared game settings updated.")
+                if self.active or self.want:
+                    if self.required_workers!=1 or self.stopping or not self.active or self.nodes[self.active]["state"]!="running" or self.game_cmd: raise ValueError("Live worker unavailable or previous command pending")
+                    when=m.get("when","next")
+                    if when not in ("now","next"):raise ValueError("Invalid apply timing")
+                    self.game_cmd={"id":secrets.token_hex(8),"command":"apply_settings","settings":x,"when":when}
+                    self.director.cfg["rotate"]=False;self.director.output=None;self.director.generation+=1
+                    self.note("Game settings queued ("+when+")")
+                else:
+                    atomic_json(RUN/"settings.json",x); self.settings=x; self.note("Shared game settings updated.")
             elif action=="audio":
-                if self.active or self.want: raise ValueError("Stop stream before changing audio")
                 x=audio_config(m.get("audio"))
                 if x["bgm_enabled"] and not self.bgm: raise ValueError("Upload MP3 first")
                 settings=sanitize(m.get("settings"))
-                atomic_json(RUN/"audio.json",x); atomic_json(RUN/"settings.json",settings); self.audio=x; self.settings=settings
-                self.note("Shared audio settings saved.")
+                if self.active or self.want:
+                    if self.required_workers!=1 or self.stopping or not self.active or self.nodes[self.active]["state"]!="running" or self.game_cmd:raise ValueError("Live worker unavailable or previous command pending")
+                    if x["bgm_backend"]!=self.audio["bgm_backend"]:raise ValueError("Playback engine change requires idle stream")
+                    # Audio save cannot overwrite unsaved game rules or roster.
+                    saved=json.loads(json.dumps(self.settings))
+                    saved["cfg"]["sound"]=settings["cfg"]["sound"]
+                    for k in ("sfx","vol","cm","cmPlay","cmPromo","cmRate","cmVol","cmEvery"):
+                        saved["cfg"]["cine"][k]=settings["cfg"]["cine"][k]
+                    self.game_cmd={"id":secrets.token_hex(8),"command":"apply_audio","settings":saved,"audio":x}
+                    self.note("Live audio update queued")
+                else:
+                    atomic_json(RUN/"audio.json",x); atomic_json(RUN/"settings.json",settings); self.audio=x; self.settings=settings
+                    self.note("Shared audio settings saved.")
             elif action in ("bgm","bgm_chunk","bgm_abort","bgm_remove","bgm_reorder","bgm_clear"):
                 if self.active or self.want or self.stopping or self.updating or self.update_holds or self.benchmark_id: raise ValueError("Playlist edits require idle cluster; no stream or benchmark")
                 if action=="bgm":
@@ -291,8 +315,17 @@ class Cluster:
                 if not self.active or self.stopping: raise ValueError("No active stream")
                 if self.game_cmd: raise ValueError("Previous game command pending")
                 command=m.get("command")
-                if command not in ("pause","resume","next","restart_round","new_championship","set_mode"): raise ValueError("Unknown game command")
+                if command not in ("pause","resume","next","restart_round","new_championship","set_mode","bgm_track","player_boost"): raise ValueError("Unknown game command")
                 cmd={"id":secrets.token_hex(8),"command":command}
+                if command=="bgm_track":
+                    if self.required_workers!=1 or not self.bgm:raise ValueError("No local music playlist")
+                    track=m.get("track")
+                    if track not in ("next","previous") and not any(x["id"]==track for x in self.bgm):raise ValueError("Unknown music track")
+                    cmd["track"]=track
+                if command=="player_boost":
+                    player=m.get("player")
+                    if type(player) is not int or not 0<=player<8:raise ValueError("Invalid player")
+                    cmd["player"]=player
                 if command=="set_mode":
                     mode=m.get("mode"); when=m.get("when")
                     if mode not in MODES or when not in ("now","next"): raise ValueError("Invalid mode or timing")
@@ -308,7 +341,7 @@ class Cluster:
             deploy={}
             try: deploy=json.loads((RUN/"deploy-status.json").read_text())
             except (OSError,ValueError): pass
-            return {"required_workers":self.required_workers,"bgm_version":self.bgm_version,"bgm_count":len(self.bgm),"bgm_ready":not self.bgm or (len(self.nodes)>=self.required_workers and all(self.fresh(n,now) and n.get("bgm_version")==self.bgm_version and not n.get("bgm_syncing") for n in self.nodes.values())),"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"required_workers":self.required_workers,"bgm_version":self.bgm_version,"bgm_count":len(self.bgm),"bgm_ready":not self.bgm or (len(self.nodes)>=self.required_workers and all(self.fresh(n,now) and n.get("bgm_version")==self.bgm_version and not n.get("bgm_syncing") for n in self.nodes.values())),"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":({k:v for k,v in self.game_cmd.items() if k not in ("settings","audio")} if self.game_cmd else None),"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster(required_workers=1 if ip=='127.0.0.1' else 2)
     token=secret_file("pair.token"); password=secret_file("admin.password")
@@ -500,10 +533,15 @@ class Worker:
             if k.startswith("BATTLEVERSE_BENCH_") or k in ("BATTLEVERSE_CDP_PORT","DISPLAY_NUMBER","YOUTUBE_STREAM_KEY","AUDIO_SOURCE","BATTLEVERSE_CLUSTER_SETTINGS"): env.pop(k,None)
         env.update(BATTLEVERSE_CLUSTER="1",YOUTUBE_STREAM_KEY=key,YOUTUBE_RTMPS_URL="rtmps://a.rtmps.youtube.com/live2",VIDEO_HEIGHT=str(h),VIDEO_FPS=str(fps),VIDEO_BITRATE=str(rate)+"k",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",CHROMIUM_BIN=self.browser)
         env["BATTLEVERSE_CDP_PORT"]="9231"
-        atomic_json(RUN/"worker-audio.json",audio_config(m.get("audio",{})))
+        initial_audio=audio_config(m.get("audio",{}))
+        self.live_audio=initial_audio.copy()
+        self.live_bgm_control=ROOT/"runtime/live-bgm-control.json"
+        atomic_json(self.live_bgm_control,{"enabled":initial_audio["bgm_enabled"],"volume":initial_audio["bgm_volume"],"serial":"","track":""})
+        env["BV_LIVE_BGM_CONTROL"]=str(self.live_bgm_control)
+        atomic_json(RUN/"worker-audio.json",initial_audio)
         env["BATTLEVERSE_CLUSTER_AUDIO"]=str(RUN/"worker-audio.json")
         env.pop("BATTLEVERSE_CLUSTER_PLAYLIST",None)
-        if m.get("audio",{}).get("bgm_enabled"):
+        if initial_audio["bgm_enabled"] or (ROOT/"runtime/bgm-playlist.json").exists() and self.bgm_version!=playlist.version([]):
             if self.bgm_version!=m.get("bgm_version"):raise ValueError("Worker playlist is not synchronized")
             path=ROOT/"runtime/bgm-playlist.json"
             playlist.playback_paths(ROOT,path)
@@ -601,9 +639,26 @@ class Worker:
                             try:
                                 if game["command"]=="set_mode":
                                     expr="window.bvSetGame("+json.dumps(game["mode"])+","+json.dumps(game["when"])+")"
+                                elif game["command"]=="apply_settings":
+                                    expr="window.bvApplySettings("+json.dumps(game["settings"],ensure_ascii=True)+","+json.dumps(game["when"])+")"
+                                elif game["command"]=="apply_audio":
+                                    a=game["audio"];cfg=game["settings"]["cfg"]
+                                    expr="window.bvApplyAudio("+json.dumps(a)+","+json.dumps(cfg["cine"])+","+json.dumps(cfg["sound"])+")"
+                                elif game["command"]=="bgm_track":
+                                    expr="window.bvSelectTrack("+json.dumps(game["track"])+")" if self.live_audio["bgm_backend"]=="browser" else "true"
+                                elif game["command"]=="player_boost":
+                                    expr="Boolean(boost("+str(game["player"])+"))"
                                 else: expr=commands[game["command"]]
                                 result=self.cdp("Runtime.evaluate",{"expression":expr,"returnByValue":True})
-                                if game["command"]=="set_mode" and result.get("result",{}).get("value") is not True: raise ValueError("Game rejected command")
+                                if game["command"] in ("set_mode","apply_settings","apply_audio","bgm_track","player_boost") and result.get("result",{}).get("value") is not True:raise ValueError("Browser rejected command")
+                                if game["command"] in ("apply_audio","bgm_track"):
+                                    control=json.loads(self.live_bgm_control.read_text())
+                                    if game["command"]=="apply_audio":
+                                        self.live_audio=game["audio"].copy()
+                                        control.update(enabled=self.live_audio["bgm_enabled"],volume=self.live_audio["bgm_volume"])
+                                    elif self.live_audio["bgm_backend"]=="separate":
+                                        control.update(serial=game["id"],track=game["track"])
+                                    atomic_json(self.live_bgm_control,control)
                                 self.command_result="applied"
                             except Exception: self.command_result="failed; browser not ready"
                             self.command_ack=game["id"]

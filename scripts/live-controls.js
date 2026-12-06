@@ -25,6 +25,15 @@ window.bvApplySettings=(x,when)=>{
  if(when==='now')start(true);
  return true;
 };
+const bvSetGameOriginal=window.bvSetGame;
+window.bvSetGame=(id,when)=>{
+ if(bvPendingSettings&&MODES.some(m=>m.id===id)){
+  bvPendingSettings.cfg.mode=id;bvPendingSettings.cfg.rotation=false;
+ }
+ return bvSetGameOriginal(id,when);
+};
+const bvAIStateOriginal=window.bvAIState;
+window.bvAIState=()=>({...bvAIStateOriginal(),players:players.map(p=>({id:p.id,name:p.name,alive:p.alive,wins:wins[p.id]}))});
 window.bvApplyAudio=(a,c,sound)=>{
  if(!a||!c)return false;
  cfg.sound=!!sound;

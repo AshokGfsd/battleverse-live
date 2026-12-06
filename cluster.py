@@ -273,6 +273,9 @@ class Cluster:
                     if self.required_workers!=1 or self.stopping or not self.active or self.nodes[self.active]["state"]!="running" or self.game_cmd: raise ValueError("Live worker unavailable or previous command pending")
                     when=m.get("when","next")
                     if when not in ("now","next"):raise ValueError("Invalid apply timing")
+                    x["cfg"]["sound"]=self.settings["cfg"]["sound"]
+                    for k in ("sfx","vol","cm","cmPlay","cmPromo","cmRate","cmVol","cmEvery","cmChan","cmPromoTxt","cmVoice","cmPitch"):
+                        x["cfg"]["cine"][k]=self.settings["cfg"]["cine"][k]
                     self.game_cmd={"id":secrets.token_hex(8),"command":"apply_settings","settings":x,"when":when}
                     self.director.cfg["rotate"]=False;self.director.output=None;self.director.generation+=1
                     self.note("Game settings queued ("+when+")")

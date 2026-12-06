@@ -36,7 +36,7 @@ def game_state(x):
     if type(x.get("battle")) is not int or not 0<=x["battle"]<=1000000:return None
     players=x.get("players")
     if not isinstance(players,list) or not 2<=len(players)<=8 or any(not isinstance(p,dict) for p in players):return None
-    return {"phase":x["phase"],"mode":x["mode"],"battle":x["battle"],"winner":clean(x.get("winner") or "",60),"reason":clean(x.get("reason") or "",80),"next_mode":x.get("next_mode") if isinstance(x.get("next_mode"),str) and x.get("next_mode") in MODES else None,"players":[{"name":clean(p.get("name",""),60),"alive":p.get("alive") is True,"wins":max(0,min(1000000,p.get("wins",0))) if type(p.get("wins")) is int else 0} for p in players]}
+    return {"phase":x["phase"],"mode":x["mode"],"battle":x["battle"],"winner":clean(x.get("winner") or "",60),"reason":clean(x.get("reason") or "",80),"next_mode":x.get("next_mode") if isinstance(x.get("next_mode"),str) and x.get("next_mode") in MODES else None,"players":[{"id":p["id"] if type(p.get("id")) is int and 0<=p["id"]<8 else None,"name":clean(p.get("name",""),60),"alive":p.get("alive") is True,"wins":max(0,min(1000000,p.get("wins",0))) if type(p.get("wins")) is int else 0} for p in players]}
 def parse_answer(s):
     if not isinstance(s,str): raise ValueError("Model returned no text")
     s=s.strip()

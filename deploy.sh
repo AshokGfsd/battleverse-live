@@ -213,7 +213,7 @@ def report(mode):
     steal=round(sum(st)/len(st),2) if st else None
     # A measurable non-silent peak is required for audio ON.
     audio_ok=(source=="silent" and peak is not None and peak<=-80) if mode=="off" else (bool(source and source!="silent") and peak is not None and peak>-60)
-    elapsed=number(read(mode+".elapsed"),r"\d+")
+    elapsed=number(read(mode+".elapsed"),r"(\d+)")
     healthy=valid and elapsed is not None and elapsed<=seconds+20 and audio_ok and speed is not None and speed>=.95 and dup is not None and drop is not None and dup/max(1,frames)<=.01 and drop/max(1,frames)<=.01 and (steal is None or steal<=10)
     return dict(status="PASS" if healthy else "WARNING" if valid else "FAIL",valid_video=valid,audio_verified=audio_ok,audio_source=source,peak_db=peak,fps=fps,frames=frames,duration=duration,duplicates=dup,drops=drop,duplicate_pct=round(100*dup/frames,3) if frames and dup is not None else None,drop_pct=round(100*drop/frames,3) if frames and drop is not None else None,speed=speed,elapsed_seconds=elapsed,cpu_steal_pct=steal)
 off=report("off"); on=report("on")

@@ -39,6 +39,7 @@ class CinematicTests(unittest.TestCase):
             env=os.environ.copy()
             env.update(VIDEO_HEIGHT="1920",BATTLEVERSE_CLUSTER_SETTINGS=str(p/"settings.json"),BATTLEVERSE_EXTERNAL_BGM="1")
             env.pop("BATTLEVERSE_BENCH_AUDIO",None)
+            env["BV_RENDER_CACHE"]="1"
             subprocess.run([sys.executable,str(p/"scripts/prepare.py")],env=env,check=True,capture_output=True,text=True)
             html=(p/"runtime/broadcast.html").read_text()
             self.assertIn("cfg.quality=1.5",html)
@@ -51,5 +52,20 @@ class CinematicTests(unittest.TestCase):
             self.assertIn('"winD": 12',html)
             self.assertIn(r"\u003c/script>",html)
             self.assertEqual(html.count("</script>"),2)
+            self.assertIn("function bvBand(",html)
+            self.assertIn("bvStaticRim()",html)
+            self.assertIn("bvHeader();",html)
+            self.assertIn("bvFooter();",html)
+            env["VIDEO_HEIGHT"]="3840"
+            env["BV_RENDER_CACHE"]="0"
+            subprocess.run([sys.executable,str(p/"scripts/prepare.py")],env=env,check=True,capture_output=True,text=True)
+            baseline=(p/"runtime/broadcast.html").read_text()
+            self.assertNotIn("function bvBand(",baseline)
+            self.assertIn("cfg.quality=3.0",baseline)
+            env["BV_RENDER_CACHE"]="1"
+            subprocess.run([sys.executable,str(p/"scripts/prepare.py")],env=env,check=True,capture_output=True,text=True)
+            optimized=(p/"runtime/broadcast.html").read_text()
+            self.assertIn("cfg.quality=3.0",optimized)
+            self.assertIn("function bvBand(",optimized)
 
 if __name__=="__main__":unittest.main()

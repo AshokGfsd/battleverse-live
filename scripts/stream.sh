@@ -71,20 +71,24 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 BGM_FILE=
 BGM_VOLUME=0
+BGM_BACKEND=separate
+unset BATTLEVERSE_EXTERNAL_BGM
 if [[ "${BATTLEVERSE_CLUSTER:-0}" == 1 ]]; then
-  read -r BGM_ENABLED BGM_VOLUME < <(python3 - <<'PY'
+  read -r BGM_ENABLED BGM_VOLUME BGM_BACKEND < <(python3 - <<'PY'
 import json,os
 with open(os.environ["BATTLEVERSE_CLUSTER_AUDIO"]) as f: a=json.load(f)
 v=float(a["bgm_volume"])
 if not 0<=v<=1: raise SystemExit("Invalid BGM volume")
-print(int(a["bgm_enabled"] is True),v)
+backend=a.get("bgm_backend","separate")
+if backend not in ("browser","separate"):raise SystemExit("Invalid BGM backend")
+print(int(a["bgm_enabled"] is True),v,backend)
 PY
 )
   if [[ "$BGM_ENABLED" == 1 ]]; then
     BGM_FILE="$ROOT/runtime/cluster-bgm.mp3"
     [[ -s "$BGM_FILE" ]] || { echo "BGM enabled but MP3 missing"; exit 1; }
     ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$BGM_FILE" | grep -qx mp3 || { echo "Invalid BGM MP3 audio"; exit 1; }
-    export BATTLEVERSE_EXTERNAL_BGM=1
+    if [[ "$BGM_BACKEND" == separate ]]; then export BATTLEVERSE_EXTERNAL_BGM=1; fi
   fi
 fi
 python3 scripts/prepare.py >/dev/null
@@ -119,7 +123,9 @@ if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else 
 # as browser SFX. A stalled/exited player cannot hold the video muxer open.
 AUDIO_PATH=pulse
 [[ -n "${AUDIO_SOURCE:-}" ]] || AUDIO_PATH=silent
-if [[ -n "$BGM_FILE" ]]; then
+if [[ -n "$BGM_FILE" && "$BGM_BACKEND" == browser ]]; then
+  AUDIO_PATH=browser-mix
+elif [[ -n "$BGM_FILE" ]]; then
   ffmpeg -hide_banner -nostdin -loglevel warning -re -stream_loop -1 \
     -i "$BGM_FILE" -vn -sn -dn -af "volume=$BGM_VOLUME" \
     -c:a pcm_s16le -ar 44100 -ac 2 -f pulse -device "$SINK_NAME" \

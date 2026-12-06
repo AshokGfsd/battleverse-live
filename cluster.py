@@ -51,7 +51,9 @@ def sanitize(x):
     return {"cfg":cfg,"roster":rr}
 def audio_config(x):
     if not isinstance(x,dict): raise ValueError("Expected audio configuration")
-    out={"bgm_enabled":x.get("bgm_enabled") is True}
+    backend=x.get("bgm_backend","separate")
+    if backend not in ("browser","separate"): raise ValueError("Invalid BGM backend")
+    out={"bgm_enabled":x.get("bgm_enabled") is True,"bgm_backend":backend}
     for k,v in (("bgm_volume",.22),("sfx_volume",.65)):
         a=x.get(k,v)
         if type(a) not in (int,float) or not 0<=a<=1: raise ValueError("Invalid volume")
@@ -101,7 +103,7 @@ class Cluster:
         self.director=Director(); self.game_state=None; self.game_seen=0
         self.events=[]
         self.last_switch=0
-        self.updating=False; self.update_holds={}; self.performance_failover=False; self.recoveries=0
+        self.updating=False; self.benchmark_id=None; self.update_holds={}; self.performance_failover=False; self.recoveries=0
         self.epoch=secrets.token_hex(12)
         self.note("Controller ready. No automatic stream start.")
     def note(self,msg):
@@ -116,7 +118,7 @@ class Cluster:
             if not n or not self.fresh(n,time.monotonic()) or n.get("boot")!=m.get("boot"): raise ValueError("Worker not current")
             if m.get("cancel") is True:
                 self.update_holds.pop(k,None); return {"granted":False}
-            if self.active or self.want or self.stopping or self.updating or any(v["state"]!="idle" for v in self.nodes.values()): return {"granted":False}
+            if self.active or self.want or self.stopping or self.updating or self.benchmark_id or any(v["state"]!="idle" for v in self.nodes.values()): return {"granted":False}
             rev=m.get("revision")
             if not isinstance(rev,str) or not re.fullmatch(r"[0-9a-f]{40}",rev): raise ValueError("Invalid revision")
             self.update_holds[k]={"boot":n["boot"],"revision":rev}; self.note("Idle update approved: "+k)
@@ -170,7 +172,7 @@ class Cluster:
             bad=n["steal"]>=20 or (n["state"]=="running" and ((n["stats"]["interval_dup_pct"] or 0)>5 or (n["stats"]["interval_drop_pct"] or 0)>5 or (n["stats"]["interval_fps"] is not None and n["stats"]["interval_fps"]<PROFILES[self.profile][1]*.90)))
             n["bad"]=min(20,n["bad"]+1) if bad else 0
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
-            n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix","pulse-mix","bgm-error") else None
+            n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix","pulse-mix","browser-mix","bgm-error") else None
             n["revision"]=str(m.get("revision",""))[:40]; n["boot"]=str(m.get("boot",""))[:40]
             hold=self.update_holds.get(k)
             if hold and n["boot"]!=hold["boot"] and n["revision"]==hold["revision"] and n["state"]=="idle": self.update_holds.pop(k,None)
@@ -207,13 +209,21 @@ class Cluster:
                 self.want=False; self.target=None; self.preview=False; self.snapshot=None; self.game_cmd=None
                 if self.active: self.stopping=True; self.note("Operator requested stop.")
                 else: self.key=None
+            elif action=="benchmark_begin":
+                if self.active or self.want or self.stopping or self.updating or self.update_holds or self.benchmark_id or any(n["state"]!="idle" or not self.fresh(n,now) for n in self.nodes.values()): raise ValueError("Benchmark requires idle cluster; update or stream in progress")
+                bid=m.get("id")
+                if not isinstance(bid,str) or not re.fullmatch(r"[0-9a-f]{32}",bid): raise ValueError("Invalid benchmark ID")
+                self.benchmark_id=bid; self.note("Local audio benchmark running; live starts disabled")
+            elif action=="benchmark_end":
+                if m.get("id")!=self.benchmark_id: raise ValueError("Benchmark ID mismatch")
+                self.benchmark_id=None; self.note("Local audio benchmark finished")
             elif action=="maintenance_begin":
-                if self.active or self.want or self.stopping or any(n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Update deferred until idle")
+                if self.benchmark_id or self.active or self.want or self.stopping or any(n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Update deferred until idle")
                 self.updating=True; self.note("Idle controller update approved")
             elif action=="maintenance_cancel":
                 self.updating=False
             elif action=="start":
-                if self.updating or self.update_holds: raise ValueError("Release update in progress")
+                if self.updating or self.update_holds or self.benchmark_id: raise ValueError("Release update or local benchmark in progress")
                 if RELEASE and any(n.get("revision")!=RELEASE for n in self.nodes.values()): raise ValueError("Both workers must run the same release; git pull on both machines")
                 if self.active or self.want: raise ValueError("Stop existing assignment first")
                 if len(self.nodes)<2 or any(not self.fresh(n,now) or n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Both workers must be online and idle. Stop any external encoder before starting.")
@@ -292,7 +302,7 @@ class Cluster:
             deploy={}
             try: deploy=json.loads((RUN/"deploy-status.json").read_text())
             except (OSError,ValueError): pass
-            return {"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster()
     token=secret_file("pair.token"); password=secret_file("admin.password")

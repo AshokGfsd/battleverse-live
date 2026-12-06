@@ -15,6 +15,9 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(ValueError): cluster.sanitize(d)
     def test_audio(self):
         self.assertEqual(cluster.audio_config({"bgm_volume":.4})["bgm_volume"],.4)
+        self.assertEqual(cluster.audio_config({})["bgm_backend"],"separate")
+        self.assertEqual(cluster.audio_config({"bgm_backend":"browser"})["bgm_backend"],"browser")
+        with self.assertRaises(ValueError):cluster.audio_config({"bgm_backend":"invalid"})
         with self.assertRaises(ValueError): cluster.audio_config({"sfx_volume":2})
     def test_shared_settings_and_bgm_remove(self):
         with tempfile.TemporaryDirectory() as p, patch("cluster.RUN",Path(p)):

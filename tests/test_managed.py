@@ -31,6 +31,14 @@ class ManagedTests(unittest.TestCase):
         self.hb("b",rev="b"*40)
         with patch("cluster.RELEASE",self.rev):
             with self.assertRaises(ValueError):self.start()
+    def test_benchmark_fences_live_and_updates(self):
+        bid="a"*32
+        self.c.command({"action":"benchmark_begin","id":bid})
+        with self.assertRaises(ValueError):self.start()
+        with self.assertRaises(ValueError):self.c.command({"action":"maintenance_begin"})
+        self.assertFalse(self.c.maintenance({"node":"b","boot":"old","revision":"b"*40})["granted"])
+        self.c.command({"action":"benchmark_end","id":bid})
+        self.start()
     def test_stable_mode_ignores_fps_dips(self):
         self.start()
         self.c.last_switch-=600

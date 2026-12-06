@@ -110,6 +110,50 @@ def controller_status(revision):
             print("Controller not ready for this release; checking for managed update completion.",flush=True)
             announced=True
         time.sleep(2)
+def benchmark_blockers(st,revision):
+    blockers=[]
+    if st.get("active") or st.get("desired") or st.get("stopping"):
+        blockers.append("Live stream assignment active or stopping")
+    if st.get("benchmark_running"):
+        blockers.append("Another benchmark holds the controller fence")
+    if st.get("updating"):
+        blockers.append("Managed update in progress")
+    if st.get("release")!=revision:
+        blockers.append("Controller release mismatch")
+    nodes=st.get("nodes",{})
+    if len(nodes)<2:blockers.append("Fewer than two registered workers")
+    for name,node in nodes.items():
+        if not node.get("online"):blockers.append(name+": offline")
+        if node.get("state")!="idle":blockers.append(name+": state="+str(node.get("state")))
+        if node.get("revision")!=revision:blockers.append(name+": release not synchronized")
+    return blockers
+
+def acquire_benchmark(bid,revision):
+    # The controller remains the authority. Never clear another owner's fence.
+    deadline=time.monotonic()+90
+    last=None
+    while True:
+        st=controller_status(revision)
+        blockers=benchmark_blockers(st,revision)
+        if st.get("active") or st.get("desired") or st.get("benchmark_running"):
+            raise SystemExit("Benchmark not started: "+"; ".join(blockers)+". Existing stream/benchmark left untouched.")
+        if not blockers:
+            try:
+                request("/api/control",{"action":"benchmark_begin","id":bid})
+                return
+            except urllib.error.HTTPError as e:
+                try:reason=str(json.loads(e.read(8192)).get("error","Unknown controller error"))[:180]
+                except (ValueError,AttributeError):reason="No JSON error detail"
+                if e.code!=400 or reason!="Benchmark requires idle cluster; update or stream in progress":
+                    raise SystemExit("Benchmark rejected: HTTP "+str(e.code)+": "+reason)
+                blockers=[reason]
+        msg="; ".join(blockers)
+        if msg!=last:
+            print("Benchmark not yet admitted: "+msg,flush=True)
+            last=msg
+        if time.monotonic()>=deadline:
+            raise SystemExit("Benchmark not started: "+msg+". Check both worker revisions and managed service status. No locks were bypassed.")
+        time.sleep(3)
 def capture(mode,folder,settings,audio,mp3,n):
     dest=folder/mode;dest.mkdir()
     archive=dest/"source.tar"
@@ -232,7 +276,8 @@ auth="Basic "+base64.b64encode(("admin:"+(RUN/"admin.password").read_text().stri
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 rev=run("git","rev-parse","HEAD",cwd=ROOT)
 st=controller_status(rev)
-if len(st.get("nodes",{}))<2 or st.get("active") or st.get("desired") or any(not x.get("online") or x.get("state")!="idle" for x in st["nodes"].values()):raise SystemExit("Both workers must be online and idle; current stream is not interrupted.")
+if st.get("active") or st.get("desired") or st.get("benchmark_running"):
+    raise SystemExit("Benchmark not started: "+"; ".join(benchmark_blockers(st,rev))+". Current stream or benchmark left untouched.")
 cfg=request("/api/config")
 mp3=RUN/"bgm.mp3"
 if not RENDER_TEST or cfg["audio"].get("bgm_enabled"):
@@ -249,8 +294,10 @@ folder=ROOT/"recordings"/(("render-bench-" if RENDER_TEST else "bgm-bench-")+tim
 report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"resolution":[WIDTH,HEIGHT],"bitrate_kbps":RATE,"test":"raster" if RASTER_TEST else "pipeline" if PIPELINE_TEST else "render-profile" if PROFILE_TEST else "renderer" if RENDER_TEST else "audio","sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
 lock=None
 try:
-    request("/api/control",{"action":"benchmark_begin","id":bid});granted=True
-    lock=(ROOT/"runtime/stream.lock").open("a");fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    acquire_benchmark(bid,rev);granted=True
+    lock=(ROOT/"runtime/stream.lock").open("a")
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:raise SystemExit("Local stream lock is busy. Benchmark canceled without interrupting any process.")
     for mode in (tuple(RASTER_FLAGS) if RASTER_TEST else ("browser-only","capture-encode") if PIPELINE_TEST else ("profiled",) if PROFILE_TEST else ("baseline","cached") if RENDER_TEST else ("sfx-only","chrome","separate")):
         print("\n===== "+mode.upper()+" / LOCAL "+str(WIDTH)+"x"+str(HEIGHT)+" 60 FPS =====",flush=True)
         report["results"][mode]=capture(mode,folder,settings,audio,mp3,n)

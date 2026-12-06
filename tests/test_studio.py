@@ -29,4 +29,7 @@ class StudioTests(unittest.TestCase):
             self.assertFalse(c.audio["bgm_enabled"])
     def test_720_profile(self):
         self.assertEqual(cluster.PROFILES["720p60"],(1280,60,8000))
+    def test_4k60_network_test_profile(self):
+        self.assertEqual(cluster.PROFILES["4k60-40"],(3840,60,40000))
+        self.assertEqual(cluster.PROFILES["4k60"],(3840,60,50000))
 if __name__=="__main__": unittest.main()

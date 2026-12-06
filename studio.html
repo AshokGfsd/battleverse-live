@@ -117,8 +117,8 @@ const APP=()=>{const x=S.th,all=[...PRE,...S.cp];return `<section class="card" s
 const ST=['online','offline','streaming','standby','degraded','switching','failed','connecting'];
 const S={liveMode:'',lastModeAck:null,page:0,cluster:null,config:null,apiError:'',configError:'',refreshing:false,draft:null,audio:null,preview:false,history:{},busy:false,profile:'1080p60',node:'auto',auto:true,key:'',th:{...TH0},cp:[]};
 const games=[['thread','Thread Battle','✳'],['shield','Shield Break','⬡'],['territory','Territory Conquest','▦'],['blade','Orbit Blade','✧'],['gravity','Black Hole','◉'],['rope','Rope Swing','⌁'],['bomb','Bomb Pass','◈'],['energy','Energy Drain','ϟ'],['shrink','Shrinking Arena','◎']];
-const profiles={'720p60':'720 × 1280 · 60 FPS','1080p60':'1080 × 1920 · 60 FPS','1440p60':'1440 × 2560 · 60 FPS','4k30':'2160 × 3840 · 30 FPS','4k60':'2160 × 3840 · 60 FPS'};
-const rates={'720p60':8,'1080p60':17,'1440p60':34,'4k30':42,'4k60':50};
+const profiles={'720p60':'720 × 1280 · 60 FPS','1080p60':'1080 × 1920 · 60 FPS','1440p60':'1440 × 2560 · 60 FPS','4k30':'2160 × 3840 · 30 FPS','4k60':'2160 × 3840 · 60 FPS · 50 Mbps','4k60-40':'2160 × 3840 · 60 FPS · 40 Mbps (test)'};
+const rates={'720p60':8,'1080p60':17,'1440p60':34,'4k30':42,'4k60':50,'4k60-40':40};
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=(x,d=1)=>typeof x==='number'&&Number.isFinite(x)?x.toFixed(d):'—';
 const cp=x=>JSON.parse(JSON.stringify(x));

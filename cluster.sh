@@ -5,7 +5,7 @@ umask 077
 cd "$(dirname "$0")"
 [[ "$(git branch --show-current)" == cluster-v3 ]] || { echo "Use cluster-v3 branch"; exit 1; }
 mkdir -p runtime/cluster recordings
-python3 -m py_compile cluster.py cluster-preview.py scripts/prepare.py ai_director.py
+python3 -m py_compile cluster.py cluster-preview.py scripts/prepare.py ai_director.py cinematic_config.py
 if ! python3 -c "import websocket" >/dev/null 2>&1; then
   sudo -n apt-get update && sudo -n apt-get install -y python3-websocket
 fi
@@ -13,6 +13,7 @@ python3 -m unittest discover -s tests -p test_cluster.py
 python3 -m unittest discover -s tests -p test_studio.py
 python3 -m unittest discover -s tests -p test_ai_director.py
 python3 -m unittest discover -s tests -p test_live_controls.py
+python3 -m unittest discover -s tests -p test_cinematic.py
 bash -n scripts/stream.sh
 exec 8>runtime/dual.lock
 flock -n 8 || { echo "Stop the existing dual-node/relay session first."; exit 1; }

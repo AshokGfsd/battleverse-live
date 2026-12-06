@@ -21,7 +21,7 @@ def atomic_json(path,value):
 DEFAULT_CFG={"mode":"thread","count":8,"threads":15,"spread":48,"speed":240,"radius":32,"time":55,"minutes":10,"boost":1,"quality":3,"fx":True,"trails":True,"sound":True,"rotation":False,"auto":True,"bounce":True,"demo":False}
 MODES=("thread","shield","territory","blade","gravity","rope","bomb","energy","shrink")
 def defaults():
-    return {"cfg":DEFAULT_CFG.copy(),"roster":[{"id":i,"name":n,"color":c,"image":"","enabled":True,"radius":0,"speedScale":1} for i,(n,c) in enumerate(zip(("Osimhen","Ronaldo","Irankunda","Messi","Arif Aiman","Shomurodov","Güler","Ederson"),("#ff5278","#edf4ff","#38dfcb","#5998ff","#ffd467","#b68aff","#57e58a","#ff9d52")))]}
+    return {"cfg":{**DEFAULT_CFG,"threadCount":True,"cine":cinema_config()},"roster":[{"id":i,"name":n,"color":c,"image":"","enabled":True,"radius":0,"speedScale":1} for i,(n,c) in enumerate(zip(("Osimhen","Ronaldo","Irankunda","Messi","Arif Aiman","Shomurodov","Güler","Ederson"),("#ff5278","#edf4ff","#38dfcb","#5998ff","#ffd467","#b68aff","#57e58a","#ff9d52")))]}
 def sanitize(x):
     if not valid_settings(x): raise ValueError("Expected cfg and roster")
     cfg=DEFAULT_CFG.copy()
@@ -33,6 +33,8 @@ def sanitize(x):
         v=x["cfg"].get(k,cfg[k])
         if type(v) not in (float,int) or not lo<=v<=hi: raise ValueError("Invalid "+k)
         cfg[k]=v if k=="boost" else int(v)
+    cfg["threadCount"]=x["cfg"].get("threadCount") is not False
+    cfg["cine"]=cinema_config(x["cfg"].get("cine"))
     rr=[]
     for i,q in enumerate(x["roster"]):
         if not isinstance(q,dict): raise ValueError("Invalid player")
@@ -73,6 +75,7 @@ def persisted_settings():
             except Exception: pass
     return None
 from ai_director import Director, game_state
+from cinematic_config import cinema_config
 
 class Cluster:
     def __init__(self):

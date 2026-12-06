@@ -9,7 +9,7 @@ RUN=ROOT/"runtime"/"cluster"
 RUN.mkdir(parents=True,exist_ok=True)
 PORT=8090
 RELEASE=os.environ.get("BV_RELEASE_SHA","")
-BOOT=secrets.token_hex(12)
+BOOT=os.environ.get("BV_WORKER_BOOT") or secrets.token_hex(12)
 POLL=3
 LEASE=18
 STALE=12
@@ -109,7 +109,7 @@ class Cluster:
         self.events=self.events[-40:]
     def fresh(self,n,now): return now-n["seen"]<STALE
     def candidates(self,now,exclude=None):
-        return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"]), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
+        return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"] and (not RELEASE or n.get("revision")==RELEASE) and k not in self.update_holds), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
     def maintenance(self,m):
         with self.lock:
             k=m.get("node"); n=self.nodes.get(k)

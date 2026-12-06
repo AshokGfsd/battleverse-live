@@ -2873,20 +2873,22 @@ let s,streak={id:-1,n:0};
 const reset=()=>{s={t:0,q:[],sw:[],intro:0,cn:-1,f4:0,sd:null,sdDone:0,hold:0,strike:null,shake:0,z:1,fx:CX,fy:CY,lp:'',wt:0,kills:[],last:null,crit:{},hurt:{},ct:0,fwT:0,hb:0,on:0,ws:0,sdn:0,sdnT:0,tcs:null};};reset();
 /* ---------- sound (synth, no copyrighted assets) ---------- */
 /* ---------- premium audio engine: layered synthesis, shared reverb, limiter ---------- */
-let AC=null,bus=null,nb=null,act=0;
+let AC=null,bus=null,nb=null,act=0,sfxCreated=0,sfxReleased=0,sfxSkipped=0,sfxSendActive=0,sfxPeak=0;
+window.bvSfxState=()=>({active:act,created:sfxCreated,released:sfxReleased,send_active:sfxSendActive,peak:sfxPeak,skipped:sfxSkipped,context:audio?.state||'uninitialized'});
 function eng(){if(!audio)return null;if(AC!==audio||!bus){AC=audio;const c=AC,comp=c.createDynamicsCompressor();comp.threshold.value=-16;comp.knee.value=14;comp.ratio.value=4;comp.attack.value=.003;comp.release.value=.22;const mk=c.createGain();mk.gain.value=1.5;comp.connect(mk);mk.connect(c.destination);
  const dry=c.createGain(),send=c.createGain(),cv=c.createConvolver(),wet=c.createGain(),lp=c.createBiquadFilter(),len=Math.floor(c.sampleRate*1.7),ir=c.createBuffer(2,len,c.sampleRate);lp.type='lowpass';lp.frequency.value=5200;
  for(let ch=0;ch<2;ch++){const d=ir.getChannelData(ch);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.6);}
  cv.buffer=ir;wet.gain.value=.34;dry.connect(comp);send.connect(cv);cv.connect(lp);lp.connect(wet);wet.connect(comp);
  nb=c.createBuffer(1,c.sampleRate,c.sampleRate);const nd=nb.getChannelData(0);for(let i=0;i<nd.length;i++)nd[i]=Math.random()*2-1;bus={dry,send};}
  return bus;}
-function route(ga,rv){ga.connect(bus.dry);if(rv){const s=audio.createGain();s.gain.value=rv;ga.connect(s);s.connect(bus.send);}}
+function route(ga,rv){ga.connect(bus.dry);if(rv){const s=audio.createGain();s.gain.value=rv;ga.connect(s);s.connect(bus.send);sfxSendActive++;return s;}return null;}
+function trackVoice(src,nodes,send){act++;sfxCreated++;sfxPeak=Math.max(sfxPeak,act);let released=false;const cleanup=()=>{if(released)return;released=true;src.onended=null;for(const n of [src,...nodes,send])if(n)try{n.disconnect();}catch{}if(send)sfxSendActive--;act--;sfxReleased++;};src.onended=cleanup;return cleanup;}
 function env(ga,t,g,a,d){ga.gain.setValueAtTime(.0001,t);ga.gain.linearRampToValueAtTime(Math.max(.0002,g),t+a);ga.gain.exponentialRampToValueAtTime(.0001,t+Math.max(d,a+.01));}
 function V(t,o){const c=audio,{type='sine',f=440,f2=0,d=.3,g=.3,a=.004,lp=0,lp2=0,rv=.18,det=0}=o,os=c.createOscillator(),ga=c.createGain();os.type=type;os.frequency.setValueAtTime(f,t);if(f2)os.frequency.exponentialRampToValueAtTime(f2,t+d);os.detune.value=det;env(ga,t,g,a,d);let n=os;
  if(lp){const fl=c.createBiquadFilter();fl.type='lowpass';fl.Q.value=.8;fl.frequency.setValueAtTime(lp,t);fl.frequency.exponentialRampToValueAtTime(lp2||lp,t+d);os.connect(fl);n=fl;}
- n.connect(ga);route(ga,rv);act++;os.onended=()=>{act--;ga.disconnect();};os.start(t);os.stop(t+d+.05);}
+ n.connect(ga);const send=route(ga,rv),cleanup=trackVoice(os,[ga,n===os?null:n],send);try{os.start(t);os.stop(t+d+.05);}catch(e){try{os.stop();}catch{}cleanup();throw e;}}
 function N(t,o){const c=audio,{d=.3,g=.3,ft='lowpass',f=2000,f2=0,q=.7,a=.004,rv=.2}=o,sr=c.createBufferSource(),fl=c.createBiquadFilter(),ga=c.createGain();sr.buffer=nb;sr.loop=true;fl.type=ft;fl.Q.value=q;fl.frequency.setValueAtTime(f,t);if(f2)fl.frequency.exponentialRampToValueAtTime(f2,t+d);env(ga,t,g,a,d);
- sr.connect(fl);fl.connect(ga);route(ga,rv);act++;sr.onended=()=>{act--;ga.disconnect();};sr.start(t,Math.random()*.5);sr.stop(t+d+.05);}
+ sr.connect(fl);fl.connect(ga);const send=route(ga,rv),cleanup=trackVoice(sr,[fl,ga],send);try{sr.start(t,Math.random()*.5);sr.stop(t+d+.05);}catch(e){try{sr.stop();}catch{}cleanup();throw e;}}
 const CH=[523.3,659.3,784,1046.5],saw=(f,d,g,l1,l2,x={})=>({type:'sawtooth',f,d,g,lp:l1,lp2:l2,rv:.45,...x});
 const VOX={
  elim:()=>[[0,'v',{f:120,f2:38,d:.45,g:.9,rv:.1}],[0,'v',{type:'triangle',f:260,f2:70,d:.25,g:.35}],[0,'n',{d:.4,g:.45,f:3200,f2:250,rv:.35}],[.01,'v',{f:1480,d:.5,g:.1,rv:.7}]],
@@ -2905,7 +2907,7 @@ const VOX={
  blade:()=>[[0,'n',{d:.18,g:.3,ft:'bandpass',f:4200,q:2,rv:.4}],[0,'v',{f:1760,d:.35,g:.1,rv:.6}],[0,'v',{f:2637,d:.3,g:.07,rv:.6}],[0,'v',{f:3322,d:.25,g:.05,rv:.6}]],
  pass:()=>[[0,'v',{f:700,d:.12,g:.2}],[.07,'v',{f:1050,d:.18,g:.2,rv:.4}]],
  boost:()=>[[0,'v',{f:300,f2:1500,d:.35,g:.16,rv:.4}],[0,'n',{d:.35,g:.2,ft:'bandpass',f:500,f2:5000,q:1,a:.2,rv:.5}]]};
-function sfx(k,x){const c=C();if(!c.sfx||!cfg.sound||!audio||audio.state!=='running'||!VOX[k])return;try{if(!eng()||act>48)return;const t=audio.currentTime+.005,B={go:.55,cnt:1.6,crit:1.6,shield:1.8,blade:1.8,boost:1.8,pass:1.4}[k]||1;for(const[dl,kd,o]of VOX[k](x))(kd==='v'?V:N)(t+dl,{...o,g:o.g*c.vol*B});}catch{}}
+function sfx(k,x){const c=C();if(!c.sfx||!cfg.sound||!audio||audio.state!=='running'||!VOX[k])return;try{if(!eng()||act>48){sfxSkipped++;return;}const t=audio.currentTime+.005,B={go:.55,cnt:1.6,crit:1.6,shield:1.8,blade:1.8,boost:1.8,pass:1.4}[k]||1;for(const[dl,kd,o]of VOX[k](x)){if(act>=48){sfxSkipped++;break;}(kd==='v'?V:N)(t+dl,{...o,g:o.g*c.vol*B});}}catch{}}
 tone=function(f){if(f===135){if(!C().elim)sfx('elim');}else if(f===850)sfx('boost');else if(f===350)sfx('shield');else if(f===620)sfx('blade');else if(f===520)sfx('pass');};
 window.BattleVerse&&(window.BattleVerse.sfx=sfx);
 /* ---------- voice commentary (browser speech synthesis) ---------- */

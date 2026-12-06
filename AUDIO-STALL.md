@@ -12,3 +12,6 @@ For safe diagnostics (no stream key or process command-line arguments):
     vmstat 1 10
 
 Do not share unfiltered encoder logs; they can contain the stream URL/key. BGM volume and enabling changes still require stream restart.
+
+## Single-machine sustained audio cleanup
+Every cinematic sound now disconnects its source, filter, envelope and per-voice reverb-send gain after playback, including start failures. Previously the send node stayed connected to the shared reverb input. Active voices capped at 48 even within layered events. This is a concrete lifecycle correction, not confirmation that it caused a particular live stall. The live-health sampler reports browser audio state, BGM playback position, and voice creation/release/peak counters, and commentary playback metrics. Under sustained SFX, created minus released should equal active, send_active should not grow beyond active. Existing public live continues until idle managed deployment. Reproduce on a private stream with the same six-player roster and audio settings for at least two hours; compare FPS, memory, CPU steal, network and audible output before claiming stability.

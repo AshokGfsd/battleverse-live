@@ -46,12 +46,12 @@ def browser():
         if not url.startswith("ws://127.0.0.1:9231/"):return None
         ws=websocket.create_connection(url,timeout=1.5,suppress_origin=True,http_no_proxy=["127.0.0.1","localhost"])
         try:
-            ws.send(json.dumps({"id":1,"method":"Runtime.evaluate","params":{"expression":"window.bvMediaState()","returnByValue":True}}))
+            ws.send(json.dumps({"id":1,"method":"Runtime.evaluate","params":{"expression":"({...window.bvMediaState(),sfx:window.bvSfxState?.()||null,commentary:window.bvCommentaryState?.()||null})","returnByValue":True}}))
             while True:
                 x=json.loads(ws.recv())
                 if x.get("id")==1:
                     v=x["result"]["result"]["value"]
-                    return {"frames":int(v["frames"]),"clock":float(v["clock"])}
+                    return {"frames":int(v["frames"]),"clock":float(v["clock"]),"audio":v.get("audio"),"bgm":{k:v.get("bgm",{}).get(k) for k in ("track_index","track_count","wanted","paused","time","ready","volume")},"sfx":v.get("sfx"),"commentary":v.get("commentary")}
         finally:ws.close()
     except Exception:return None
 def tcp_rate(s,key):
@@ -138,6 +138,6 @@ def main():
         bf=round((nb["frames"]-b["frames"])*1000/(nb["clock"]-b["clock"]),1) if nb and b and nb["clock"]>b["clock"] and nb["frames"]>=b["frames"] else None
         net,tcp=network(tcp,dt);nt=thread_ticks();usage=thread_usage(threads,nt,dt);threads=nt
         if e.get("log_age_s",999)>10 or not net.get("ffmpeg_tcp_connections"):fps=None
-        print(json.dumps({"time":time.strftime("%H:%M:%S"),"cpu_busy_pct":round(100*(new[2]-a[2])/d,1),"steal_pct":round(100*(new[1]-a[1])/d,1),"memory_mib":mem(),"vm_delta":{k:nv[k]-v.get(k,nv[k]) for k in nv},"rss_mib":proc(),"encoder_interval_fps":fps,"browser_fps":bf,"encoder":e,"network":net,"thread_cpu":usage},separators=(",",":")),flush=True)
+        print(json.dumps({"time":time.strftime("%H:%M:%S"),"cpu_busy_pct":round(100*(new[2]-a[2])/d,1),"steal_pct":round(100*(new[1]-a[1])/d,1),"memory_mib":mem(),"vm_delta":{k:nv[k]-v.get(k,nv[k]) for k in nv},"rss_mib":proc(),"encoder_interval_fps":fps,"browser_fps":bf,"browser_audio":{k:nb.get(k) for k in ("audio","bgm","sfx","commentary")} if nb else None,"encoder":e,"network":net,"thread_cpu":usage},separators=(",",":")),flush=True)
         a,v,old,b,t=new,nv,e,nb,now
 if __name__=="__main__":main()

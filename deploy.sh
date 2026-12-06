@@ -7,11 +7,11 @@ trap 'echo "Deployment error at line $LINENO" >&2' ERR
 [[ -r /etc/os-release ]] || die "Linux required."
 . /etc/os-release
 case " $ID ${ID_LIKE:-} " in *debian*|*ubuntu*) ;; *) die "Supported distributions: Debian/Ubuntu and apt-based derivatives.";; esac
-N="${BENCHMARK_SECONDS:-60}"
-PORT="${ADMIN_PORT:-8088}"
+N="${BENCHMARK_SECONDS:-30}"
+PORT="${ADMIN_PORT:-8091}"
 HOST="${ADMIN_HOST:-127.0.0.1}"
-BRANCH="${DEPLOY_BRANCH:-main}"
-[[ "$BRANCH" == main || "$BRANCH" == pre-audio ]] || die "Choose main or pre-audio."
+BRANCH="${DEPLOY_BRANCH:-single-machine}"
+[[ "$BRANCH" == single-machine ]] || die "Use single-machine branch."
 [[ "$N" =~ ^[1-9][0-9]{1,2}$ ]] && ((N>=15 && N<=600)) || die "BENCHMARK_SECONDS: 15–600."
 [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && ((PORT>=1024 && PORT<=65535)) || die "Invalid ADMIN_PORT."
 [[ "$HOST" == 127.0.0.1 || "$HOST" == 0.0.0.0 ]] || die "Invalid ADMIN_HOST."
@@ -41,8 +41,7 @@ if [[ $EUID == 0 ]]; then
   [[ "$(id -u "$APP_USER")" != 0 ]] || die "Application account cannot be root."
   APP_HOME="$(getent passwd "$APP_USER" | cut -d: -f6)"
   [[ -n "$APP_HOME" && -d "$APP_HOME" ]] || die "Application user has no home directory."
-  DEFAULT_TARGET="$APP_HOME/battleverse-live"
-  [[ "$BRANCH" != pre-audio ]] || DEFAULT_TARGET="$APP_HOME/battleverse-live-pre-audio"
+  DEFAULT_TARGET="$APP_HOME/battleverse-single"
   TARGET="${INSTALL_DIR:-$DEFAULT_TARGET}"
   [[ "$TARGET" == /* ]] || die "INSTALL_DIR must be an absolute path when running as root."
   install -m 700 -o "$APP_USER" -g "$(id -gn "$APP_USER")" "${BASH_SOURCE[0]}" "$BOOT/deploy.sh"
@@ -58,18 +57,18 @@ if [[ $EUID == 0 ]]; then
 fi
 if [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 ]]; then
   command -v sudo >/dev/null || die "sudo required (or run the installer as root)."
-  sudo -v
+  if ! sudo -n true 2>/dev/null; then sudo -v; fi
   step "Install dependencies"
   sudo apt-get update
   sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
 fi
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f "$HERE/scripts/stream.sh" && -f "$HERE/admin/server.py" ]]; then
+if [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f "$HERE/scripts/stream.sh" && -f "$HERE/admin/server.py" && "$(git -C "$HERE" branch --show-current 2>/dev/null)" == single-machine ]]; then
   cd "$HERE"
-elif [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f scripts/stream.sh && -f admin/server.py ]]; then
+elif [[ "${BATTLEVERSE_DEPS_READY:-0}" != 1 && -f scripts/stream.sh && -f admin/server.py && "$(git branch --show-current 2>/dev/null)" == single-machine ]]; then
   :
 else
-  TARGET="${INSTALL_DIR:-$HOME/battleverse-live}"
+  TARGET="${INSTALL_DIR:-$HOME/battleverse-single}"
   if [[ ! -d "$TARGET/.git" ]]; then
     [[ ! -e "$TARGET" ]] || die "Install directory already exists and is not a checkout."
     mkdir -p "$(dirname "$TARGET")"
@@ -80,9 +79,9 @@ fi
 ROOT="$PWD"
 if [[ "${BATTLEVERSE_DEPS_READY:-0}" == 1 && "$(git branch --show-current)" != "$BRANCH" ]]; then die "Existing checkout is on another branch; choose a separate INSTALL_DIR."; fi
 BRANCH="$(git branch --show-current)"
-[[ "$BRANCH" == main || "$BRANCH" == pre-audio ]] || die "Use main or pre-audio."
+[[ "$BRANCH" == single-machine ]] || die "Use single-machine."
 [[ -f scripts/stream.sh && -f admin/server.py ]] || die "Invalid checkout."
-grep -q BATTLEVERSE_BENCH_AUDIO scripts/stream.sh || die "Pull the latest branch before running this installer."
+grep -q BATTLEVERSE_BENCH_PROFILE scripts/stream.sh || die "Pull the latest branch before running this installer."
 mkdir -p runtime recordings config
 exec 8>runtime/deploy.lock
 flock -n 8 || die "Deployment already running."
@@ -148,55 +147,41 @@ printf 'CPU cores: '; nproc
 free -h
 df -h .
 avail="$(df -Pk . | awk 'END{print $4}')"
-((avail >= N*6000+262144)) || die "Not enough disk for two benchmark recordings."
+# All eight captures, nominal sum 286 Mbps plus generous headroom.
+((avail >= N*45000+524288)) || die "Not enough disk for all eight recordings. Use BENCHMARK_SECONDS=15 or free disk."
 STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 OUT="$ROOT/recordings/benchmark-$STAMP"
 mkdir "$OUT"
-# Preserve previous preview, even if a benchmark fails or is interrupted.
-had_preview=0
-if [[ -f recordings/preview.mp4 ]]; then
-  mv recordings/preview.mp4 "$OUT/previous-preview.mp4"
-  had_preview=1
-fi
-restore_preview(){
-  cleanup
-  if [[ -f "$OUT/previous-preview.mp4" ]]; then
-    mv -f "$OUT/previous-preview.mp4" recordings/preview.mp4
-  fi
-}
-trap restore_preview EXIT
-for mode in off on; do
-  step "Benchmark audio $mode: 1080x1920 / 60 FPS / 17 Mbps / ${N}s"
-  vmstat 1 >"$OUT/$mode.cpu.log" 8>&- &
-  MONITOR=$!
-  if BATTLEVERSE_BENCH_AUDIO="$mode" timeout -k 20 "$((N+120))" ./scripts/stream.sh preview "$N" 8>&- 2>&1 | tee "$OUT/$mode.encoder.log"; then
-    result=0
-  else
-    result=$?
-  fi
-  kill "$MONITOR" 2>/dev/null || true
-  wait "$MONITOR" 2>/dev/null || true
-  MONITOR=
-  printf '%s\n' "$result" >"$OUT/$mode.exit"
-  if [[ -f runtime/audio-source ]]; then cp runtime/audio-source "$OUT/$mode.source"; fi
-  if [[ -f runtime/browser.log ]]; then cp runtime/browser.log "$OUT/$mode.browser.log"; fi
-  if [[ -f recordings/preview.mp4 ]]; then
-    mv recordings/preview.mp4 "$OUT/$mode.mp4"
-    ffprobe -v error -select_streams v:0 -count_frames \
-      -show_entries stream=codec_name,width,height,avg_frame_rate,nb_read_frames,duration \
-      -of json "$OUT/$mode.mp4" >"$OUT/$mode.probe.json" || true
-    ffmpeg -hide_banner -nostdin -i "$OUT/$mode.mp4" -vn -af volumedetect -f null - >"$OUT/$mode.audio.log" 2>&1 || true
-  fi
-done
-if ((had_preview==0)) && [[ -f "$OUT/off.mp4" ]]; then
-  cp "$OUT/off.mp4" recordings/preview.mp4
-fi
-step "Benchmark comparison"
-python3 - "$OUT" "$N" "$BRANCH" <<'PY'
+for profile in 1080p60 1440p60 4k30 4k60; do
+  case "$profile" in
+    1080p60) w=1080; h=1920; fps=60; rate=17000;;
+    1440p60) w=1440; h=2560; fps=60; rate=34000;;
+    4k30) w=2160; h=3840; fps=30; rate=42000;;
+    4k60) w=2160; h=3840; fps=60; rate=50000;;
+  esac
+  P="$OUT/$profile"
+  mkdir "$P"
+  for mode in off on; do
+    step "Native $profile / audio $mode / $rate kbps / ${N}s"
+    rm -f runtime/audio-source
+    vmstat 1 >"$P/$mode.cpu.log" 8>&- & MONITOR=$!
+    start=$SECONDS
+    if BATTLEVERSE_BENCH_AUDIO="$mode" BATTLEVERSE_BENCH_PROFILE="$profile" BATTLEVERSE_BENCH_OUTPUT="$P/$mode.mp4" timeout -k 20 "$((N+90))" ./scripts/stream.sh preview "$N" 8>&- 2>&1 | tee "$P/$mode.encoder.log"; then result=0; else result=$?; fi
+    printf '%s\n' "$((SECONDS-start))" >"$P/$mode.elapsed"
+    kill "$MONITOR" 2>/dev/null || true; wait "$MONITOR" 2>/dev/null || true; MONITOR=
+    printf '%s\n' "$result" >"$P/$mode.exit"
+    [[ ! -f runtime/audio-source ]] || cp runtime/audio-source "$P/$mode.source"
+    [[ ! -f runtime/browser.log ]] || cp runtime/browser.log "$P/$mode.browser.log"
+    if [[ -f "$P/$mode.mp4" ]]; then
+      ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=codec_name,width,height,avg_frame_rate,nb_read_frames,duration -of json "$P/$mode.mp4" >"$P/$mode.probe.json" || true
+      ffmpeg -hide_banner -nostdin -i "$P/$mode.mp4" -vn -af volumedetect -f null - >"$P/$mode.audio.log" 2>&1 || true
+    fi
+  done
+  python3 - "$P" "$N" "$BRANCH" "$profile" "$w" "$h" "$fps" "$rate" <<'PY'
 import json,re,sys
 from pathlib import Path
 from fractions import Fraction
-out=Path(sys.argv[1]); seconds=int(sys.argv[2]); branch=sys.argv[3]
+out=Path(sys.argv[1]); seconds=int(sys.argv[2]); branch=sys.argv[3]; profile=sys.argv[4]; w,h,target_fps,rate=map(int,sys.argv[5:9])
 def read(name):
     p=out/name
     return p.read_text(errors="replace") if p.exists() else ""
@@ -211,7 +196,7 @@ def report(mode):
         v=json.loads(read(mode+".probe.json"))["streams"][0]
         frames=int(v["nb_read_frames"]); fps=float(Fraction(v["avg_frame_rate"]))
         duration=float(v["duration"])
-        valid=v["codec_name"]=="h264" and (v["width"],v["height"])==(1080,1920) and abs(fps-60)<.01 and abs(duration-seconds)<.1 and frames==seconds*60 and read(mode+".exit").strip()=="0"
+        valid=v["codec_name"]=="h264" and (v["width"],v["height"])==(w,h) and abs(fps-target_fps)<.01 and abs(duration-seconds)<.1 and frames==seconds*target_fps and read(mode+".exit").strip()=="0"
     except (ValueError,KeyError,IndexError,ZeroDivisionError):
         frames=0; fps=None; duration=None; valid=False
     dup=number(last,r"\bdup=\s*(\d+)",0 if lines else None)
@@ -228,18 +213,36 @@ def report(mode):
     steal=round(sum(st)/len(st),2) if st else None
     # A measurable non-silent peak is required for audio ON.
     audio_ok=(source=="silent" and peak is not None and peak<=-80) if mode=="off" else (bool(source and source!="silent") and peak is not None and peak>-60)
-    healthy=valid and audio_ok and speed is not None and speed>=.95 and dup is not None and drop is not None and dup/max(1,frames)<=.01 and drop/max(1,frames)<=.01 and (steal is None or steal<=10)
-    return dict(status="PASS" if healthy else "WARNING" if valid else "FAIL",valid_video=valid,audio_verified=audio_ok,audio_source=source,peak_db=peak,fps=fps,frames=frames,duration=duration,duplicates=dup,drops=drop,duplicate_pct=round(100*dup/frames,3) if frames and dup is not None else None,drop_pct=round(100*drop/frames,3) if frames and drop is not None else None,speed=speed,cpu_steal_pct=steal)
+    elapsed=number(read(mode+".elapsed"),r"\d+")
+    healthy=valid and elapsed is not None and elapsed<=seconds+20 and audio_ok and speed is not None and speed>=.95 and dup is not None and drop is not None and dup/max(1,frames)<=.01 and drop/max(1,frames)<=.01 and (steal is None or steal<=10)
+    return dict(status="PASS" if healthy else "WARNING" if valid else "FAIL",valid_video=valid,audio_verified=audio_ok,audio_source=source,peak_db=peak,fps=fps,frames=frames,duration=duration,duplicates=dup,drops=drop,duplicate_pct=round(100*dup/frames,3) if frames and dup is not None else None,drop_pct=round(100*drop/frames,3) if frames and drop is not None else None,speed=speed,elapsed_seconds=elapsed,cpu_steal_pct=steal)
 off=report("off"); on=report("on")
-r={"branch":branch,"audio_engine":"melody" if branch=="main" else "original legacy tones (benchmark only)","profile":"1080x1920 60fps 17000k ultrafast","seconds_per_test":seconds,"bgm":"disabled for comparison","audio_off":off,"audio_on":on}
+r={"branch":branch,"audio_engine":"melody","profile":profile,"width":w,"height":h,"fps":target_fps,"bitrate_kbps":rate,"seconds_per_test":seconds,"bgm":"disabled for comparison","audio_off":off,"audio_on":on}
 for k in ("duplicate_pct","drop_pct","speed","cpu_steal_pct"):
     a,b=off[k],on[k]
     if a is not None and b is not None: r.setdefault("on_minus_off",{})[k]=round(b-a,4)
 (out/"report.json").write_text(json.dumps(r,indent=2)+"\n")
-Path("runtime/deploy-report.json").write_text(json.dumps(r,indent=2)+"\n")
 print(json.dumps(r,indent=2))
-if not off["valid_video"] and not on["valid_video"]: sys.exit("Both previews failed; inspect benchmark logs.")
+
 if off["status"]!="PASS" or on["status"]!="PASS": print("WARNING: benchmark did not fully pass. Review before live streaming.")
+PY
+done
+step "Native quality comparison"
+python3 - "$OUT" "$N" <<'PY'
+import json,sys,socket
+from pathlib import Path
+out=Path(sys.argv[1])
+profiles={k:json.loads((out/k/"report.json").read_text()) for k in ("1080p60","1440p60","4k30","4k60")}
+passing=[k for k,v in profiles.items() if v["audio_off"]["status"]=="PASS" and v["audio_on"]["status"]=="PASS"]
+report={"machine":socket.gethostname(),"seconds_per_test":int(sys.argv[2]),"transport":"local only; one final encode","profiles":profiles,"highest_passed":passing[-1] if passing else None}
+body=json.dumps(report,indent=2)+"\n"
+(out/"report.json").write_text(body)
+Path("runtime/deploy-report.json").write_text(body)
+for k,v in profiles.items():
+    print(k,"audio OFF:",v["audio_off"]["status"],"audio ON:",v["audio_on"]["status"])
+print("Highest tested passing profile:",report["highest_passed"] or "NONE")
+print("No settings changed automatically. Select a passing profile in admin; test a long unlisted stream before production.")
+print("Capture/encoder FPS is not a direct measurement of unique browser render FPS.")
 PY
 step "Start admin panel"
 SESSION="battleverse-admin-$PORT"
@@ -271,6 +274,6 @@ echo "Application Linux user: $(id -un)"
 printf 'Password command: cd %q && cat runtime/admin.password\n' "$ROOT"
 echo "Benchmark report: $OUT/report.json"
 echo "Latest report: $ROOT/runtime/deploy-report.json"
-echo "Audio OFF and ON recordings: $OUT"
+echo "All native profile recordings: $OUT"
 echo "No YouTube stream started. Set stream key and start live explicitly."
 echo "Panel runs in tmux while machine is running; no automatic reboot startup."

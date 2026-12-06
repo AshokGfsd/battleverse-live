@@ -77,9 +77,9 @@ def save_encoder(data):
     old_values=env_values()
     height=data.get("height",int(old_values.get("VIDEO_HEIGHT","1920")))
     fps=data.get("fps",int(old_values.get("VIDEO_FPS","60")))
-    if type(height) is not int or height not in (1280,1920,2560) or type(fps) is not int or fps not in (30,60):
+    if type(height) is not int or height not in (1280,1920,2560,3840) or type(fps) is not int or fps not in (30,60):
         raise ValueError("Invalid video resolution or FPS")
-    if type(rate) is not int or not 3000 <= rate <= 20000 or preset not in PRESETS:
+    if type(rate) is not int or not 3000 <= rate <= 50000 or preset not in PRESETS:
         raise ValueError("Choose 3000–20000 kbps and a valid encoder preset")
     if not isinstance(key,str) or (key and not re.fullmatch(r"[A-Za-z0-9_-]{8,200}",key)):
         raise ValueError("Invalid YouTube stream key")

@@ -17,7 +17,7 @@ if settings.exists():
 fps = int(os.environ.get('VIDEO_FPS', '30'))
 if fps not in (30, 60): raise SystemExit('Unsupported video fps')
 height = int(os.environ.get('VIDEO_HEIGHT', '1920'))
-if height not in (1280,1920,2560): raise SystemExit('Unsupported video height')
+if height not in (1280,1920,2560,3840): raise SystemExit('Unsupported video height')
 audio_settings = dict(bgm_enabled=False,bgm_volume=.22,sfx_volume=.65)
 try:
     audio_settings.update(json.loads((root/'config/audio.json').read_text()))

@@ -36,6 +36,10 @@ values={"__AUDIO__":js(audio),"__SETTINGS__":js(data),"__CINE__":js(cine),"__QUA
 # One substitution pass: user-provided text cannot become a template placeholder.
 import re
 bridge=re.sub("|".join(map(re.escape,values)),lambda m:values[m.group(0)],bridge)
+# Render no faster than the encoder FPS; physics keeps its own fixed timestep.
+fps=int(os.environ.get("VIDEO_FPS","60"))
+if fps not in (30,60):raise SystemExit("Unsupported video fps")
+patch("        update(dt);\n        render();\n        frameCount++;","        update(dt);\n        if (t - (window.BV_LASTR || 0) >= 1000 / %d - 2) { window.BV_LASTR = t; render(); }\n        frameCount++;"%fps)
 marker="      setupGames();\n      syncControls();\n      resize();\n      start();\n      requestAnimationFrame(loop);"
 patch(marker,bridge+"\n"+marker)
 patch("})();\n\n</script></body>","})();\n"+"\nconst bvCinematicRender=render;\nrender=function(){\n bvCinematicRender();bvRenderCount++;\n if(BV_AI_TEXT&&performance.now()<BV_AI_UNTIL){\n  ctx.save();ctx.setTransform(cfg.quality,0,0,cfg.quality,0,0);\n  rect(22,126,676,38,'#101722eb',8);txt(fit(BV_AI_TEXT,642,15),360,145,15,'#e9f4ed','center',700);ctx.restore();\n }\n};\nbvSetAudio(BV_AUDIO);\n"+"\n</script></body>")

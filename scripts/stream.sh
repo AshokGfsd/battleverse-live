@@ -114,8 +114,9 @@ if [[ -n "${BATTLEVERSE_CDP_PORT:-}" ]]; then
 fi
 
 # Use a dedicated non-root Linux user; Chromium sandbox remains enabled.
-"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --disable-dev-shm-usage --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 "--window-size=$VIDEO_WIDTH,$VIDEO_HEIGHT" "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
-sleep 4
+EXTRA_FLAGS=(); [[ -z "${CHROMIUM_EXTRA_FLAGS:-}" ]] || read -r -a EXTRA_FLAGS <<<"$CHROMIUM_EXTRA_FLAGS"
+"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --disable-dev-shm-usage --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 "--window-size=$VIDEO_WIDTH,$VIDEO_HEIGHT" "${EXTRA_FLAGS[@]}" "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
+sleep "${BROWSER_WARMUP:-4}"
 kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi
 # Keep just one live audio clock/input in the video encoder.
@@ -146,7 +147,7 @@ elif [[ -n "$BGM_FILE" ]]; then
 fi
 printf '%s\n' "$AUDIO_PATH" > runtime/audio-path
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 512 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 512 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
 elif [[ "$MODE" == relay ]]; then

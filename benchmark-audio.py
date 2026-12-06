@@ -40,7 +40,7 @@ def stop(p):
 @contextmanager
 def private_pulse(dest,env):
     """Use a private local audio server, never kill or reconfigure the live daemon."""
-    for cmd in ("pulseaudio","pactl"):
+    for cmd in ("pulseaudio","pactl","dbus-run-session"):
         if not shutil.which(cmd):raise RuntimeError("Missing required audio dependency: "+cmd)
     # UNIX socket paths have a small length limit; keep this path short.
     with tempfile.TemporaryDirectory(prefix="bv-pulse-",dir="/tmp") as tmp:
@@ -58,11 +58,16 @@ def private_pulse(dest,env):
                    PULSE_STATE_PATH=str(state),PULSE_COOKIE=str(cookie),
                    PULSE_CLIENTCONFIG=str(client),BV_BENCH_PRIVATE_PULSE="1")
         log=dest/"runtime/pulse.log"
-        args=["pulseaudio","--daemonize=no","--use-pid-file=no","--exit-idle-time=-1",
+        # PulseAudio also claims org.PulseAudio1 on the session bus. A private
+        # Unix socket alone cannot isolate that name from the existing daemon.
+        args=["dbus-run-session","--","pulseaudio","--daemonize=no","--use-pid-file=no","--exit-idle-time=-1",
               "--log-target=stderr","--disable-shm=yes","-n",
               "-L","module-native-protocol-unix socket="+str(sock)+" auth-cookie="+str(cookie)]
+        daemon_env=env.copy()
+        for key in ("DBUS_SESSION_BUS_ADDRESS","DBUS_SESSION_BUS_PID","DBUS_SESSION_BUS_WINDOWID","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE"):
+            daemon_env.pop(key,None)
         with log.open("wb") as f:
-            daemon=subprocess.Popen(args,env=env,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+            daemon=subprocess.Popen(args,env=daemon_env,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
             try:
                 ready=False
                 deadline=time.monotonic()+12

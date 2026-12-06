@@ -8,6 +8,8 @@ ROOT=Path(__file__).resolve().parent
 RUN=ROOT/"runtime"/"cluster"
 RUN.mkdir(parents=True,exist_ok=True)
 PORT=8090
+RELEASE=os.environ.get("BV_RELEASE_SHA","")
+BOOT=secrets.token_hex(12)
 POLL=3
 LEASE=18
 STALE=12
@@ -99,6 +101,7 @@ class Cluster:
         self.director=Director(); self.game_state=None; self.game_seen=0
         self.events=[]
         self.last_switch=0
+        self.updating=False; self.update_holds={}; self.performance_failover=False; self.recoveries=0
         self.epoch=secrets.token_hex(12)
         self.note("Controller ready. No automatic stream start.")
     def note(self,msg):
@@ -107,6 +110,17 @@ class Cluster:
     def fresh(self,n,now): return now-n["seen"]<STALE
     def candidates(self,now,exclude=None):
         return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"]), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
+    def maintenance(self,m):
+        with self.lock:
+            k=m.get("node"); n=self.nodes.get(k)
+            if not n or not self.fresh(n,time.monotonic()) or n.get("boot")!=m.get("boot"): raise ValueError("Worker not current")
+            if m.get("cancel") is True:
+                self.update_holds.pop(k,None); return {"granted":False}
+            if self.active or self.want or self.stopping or self.updating or any(v["state"]!="idle" for v in self.nodes.values()): return {"granted":False}
+            rev=m.get("revision")
+            if not isinstance(rev,str) or not re.fullmatch(r"[0-9a-f]{40}",rev): raise ValueError("Invalid revision")
+            self.update_holds[k]={"boot":n["boot"],"revision":rev}; self.note("Idle update approved: "+k)
+            return {"granted":True}
     def assign(self,k,now):
         self.active=k; self.run_id=secrets.token_hex(16); self.stopping=False; self.target=None; self.last_switch=now
         self.snapshot=None; self.game_cmd=None; self.last_game_command=None; self.game_state=None; self.game_seen=0; self.director.output=None; self.nodes[k]["bad"]=0; self.note("Assigned "+k+" / "+self.profile)
@@ -123,9 +137,11 @@ class Cluster:
                     old=self.active
                     self.active=None; self.run_id=None; self.stopping=False
                     self.note("Confirmed stopped: "+old)
-                    if self.want and self.auto:
+                    if self.want and (self.auto or self.target) and self.recoveries<2:
                         choices=self.candidates(now,old)
-                        if choices: self.assign(self.target if self.target in choices else choices[0],now)
+                        if choices:
+                            self.recoveries+=1
+                            self.assign(self.target if self.target in choices else choices[0],now)
                         else: self.want=False; self.key=None; self.note("No healthy standby; start manually when ready.")
                     else: self.want=False; self.key=None
                 return
@@ -134,7 +150,7 @@ class Cluster:
                 self.stopping=True
                 self.tick(now)
                 return
-            if self.auto and self.want and now-self.last_switch>=60 and n["bad"]>=3:
+            if self.auto and self.performance_failover and self.want and self.recoveries<2 and now-self.last_switch>=300 and n["bad"]>=20:
                 choices=self.candidates(now,self.active)
                 if choices:
                     self.target=choices[0]; self.stopping=True
@@ -155,6 +171,9 @@ class Cluster:
             n["bad"]=min(20,n["bad"]+1) if bad else 0
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
             n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix","pulse-mix","bgm-error") else None
+            n["revision"]=str(m.get("revision",""))[:40]; n["boot"]=str(m.get("boot",""))[:40]
+            hold=self.update_holds.get(k)
+            if hold and n["boot"]!=hold["boot"] and n["revision"]==hold["revision"] and n["state"]=="idle": self.update_holds.pop(k,None)
             self.nodes[k]=n
             if k==self.active and m.get("running_id")==self.run_id:
                 gs=game_state(m.get("game_state"))
@@ -188,7 +207,14 @@ class Cluster:
                 self.want=False; self.target=None; self.preview=False; self.snapshot=None; self.game_cmd=None
                 if self.active: self.stopping=True; self.note("Operator requested stop.")
                 else: self.key=None
+            elif action=="maintenance_begin":
+                if self.active or self.want or self.stopping or any(n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Update deferred until idle")
+                self.updating=True; self.note("Idle controller update approved")
+            elif action=="maintenance_cancel":
+                self.updating=False
             elif action=="start":
+                if self.updating or self.update_holds: raise ValueError("Release update in progress")
+                if RELEASE and any(n.get("revision")!=RELEASE for n in self.nodes.values()): raise ValueError("Both workers must run the same release; git pull on both machines")
                 if self.active or self.want: raise ValueError("Stop existing assignment first")
                 if len(self.nodes)<2 or any(not self.fresh(n,now) or n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Both workers must be online and idle. Stop any external encoder before starting.")
                 p=m.get("profile"); key=m.get("key")
@@ -197,13 +223,14 @@ class Cluster:
                 if not choices: raise ValueError("No healthy idle worker (three low-steal samples required)")
                 selected=m.get("node","auto")
                 if selected!="auto" and selected not in choices: raise ValueError("Selected worker is not healthy")
-                self.key=key; self.profile=p; self.auto=m.get("auto") is True; self.want=True
+                self.key=key; self.profile=p; self.auto=m.get("auto") is True; self.want=True; self.recoveries=0
+                self.performance_failover=m.get("performance_failover") is True
                 self.assign(choices[0] if selected=="auto" else selected,now)
             elif action=="switch":
                 if not self.active or self.stopping or not self.want: raise ValueError("No running assignment")
                 choices=self.candidates(now,self.active)
                 if not choices: raise ValueError("No healthy standby")
-                self.target=choices[0]; self.auto=True; self.stopping=True
+                self.target=choices[0]; self.recoveries=0; self.stopping=True
                 self.note("Operator requested switch; waiting for old encoder stop.")
             elif action in ("ai_save","ai_enable"):
                 self.director.change(m); self.note("AI director settings updated" if action=="ai_save" else "AI director "+("enabled" if self.director.enabled else "disabled"))
@@ -262,7 +289,10 @@ class Cluster:
     def status(self):
         with self.lock:
             now=time.monotonic(); self.tick(now)
-            return {"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            deploy={}
+            try: deploy=json.loads((RUN/"deploy-status.json").read_text())
+            except (OSError,ValueError): pass
+            return {"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster()
     token=secret_file("pair.token"); password=secret_file("admin.password")
@@ -298,7 +328,7 @@ def controller(ip):
             elif self.path=="/api/status": self.reply(200,cluster.status())
             else: self.reply(404,{"error":"Not found"})
         def do_POST(self):
-            worker=self.path=="/api/worker"
+            worker=self.path in ("/api/worker","/api/worker-update")
             if not worker and self.path!="/api/control": self.reply(404,{"error":"Not found"}); return
             if not self.auth(bearer if worker else admin): return
             if not worker and (self.headers.get("X-Cluster-Request")!="1" or self.headers.get("Origin") not in (None,"http://"+self.headers.get("Host",""))):
@@ -309,7 +339,7 @@ def controller(ip):
                 if not 0<size<=MAX_BODY: raise ValueError("Invalid request size")
                 m=json.loads(self.rfile.read(size))
                 if not isinstance(m,dict): raise ValueError("Expected object")
-                self.reply(200,cluster.poll(m) if worker else cluster.command(m))
+                self.reply(200,cluster.maintenance(m) if self.path=="/api/worker-update" else cluster.poll(m) if worker else cluster.command(m))
             except (ValueError,KeyError,TypeError,UnicodeError) as e: self.reply(400,{"error":str(e)[:180]})
     print("Cluster dashboard: http://"+ip+":"+str(PORT),flush=True)
     print("Username: admin",flush=True); print("Password: "+password,flush=True)
@@ -484,7 +514,7 @@ class Worker:
                         if stat[0] in ("Z","X") or int(stat[2])!=self.p.pid: audio_path="bgm-error"
                     except (OSError,ValueError,IndexError): audio_path="bgm-error"
             except OSError: pass
-        return {"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
+        return {"revision":RELEASE,"boot":BOOT,"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):
         print("Worker registered as "+self.node+"; polling controller.",flush=True)
         while True:

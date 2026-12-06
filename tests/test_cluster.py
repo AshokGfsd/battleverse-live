@@ -21,9 +21,10 @@ class ClusterTests(unittest.TestCase):
     def test_no_second_encoder_before_ack(self):
         rid=self.start()
         # Keep both heartbeats fresh during the anti-flap cooldown.
-        for _ in range(21):
+        self.c.performance_failover=True
+        for _ in range(101):
             self.hb("b"); self.hb("a","running",0,run=rid); self.clock+=3
-        for _ in range(3):
+        for _ in range(20):
             self.hb("b"); self.hb("a","running",30,run=rid); self.clock+=3
         self.assertTrue(self.c.stopping)
         self.assertEqual(self.hb("b")["action"],"stop")

@@ -22,7 +22,13 @@ def basic(password):
     return "Basic "+base64.b64encode(("admin:"+password).encode()).decode()
 upstream_auth=basic(password_file.read_text().strip())
 # New gateway credential, separate from the controller credential.
-password=secrets.token_urlsafe(32)
+preview_file=run/"preview.password"
+if not preview_file.exists():
+    try:
+        with preview_file.open("x") as f: f.write(secrets.token_urlsafe(32)+"\n")
+    except FileExistsError: pass
+os.chmod(preview_file,0o600)
+password=preview_file.read_text().strip()
 auth=basic(password)
 max_body=16*1024*1024
 class Gateway(BaseHTTPRequestHandler):
@@ -97,7 +103,7 @@ if __name__=="__main__":
     with ThreadingHTTPServer(("0.0.0.0",8091),Gateway) as server:
         print("Admin-only gateway listening on 8091. Publish ONLY as private HTTPS.",flush=True)
         print("Username: admin",flush=True)
-        print("New preview password: "+password,flush=True)
+        print("Preview password saved in runtime/cluster/preview.password (private file).",flush=True)
         print("Worker API stays on private Tailscale port 8090.",flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass

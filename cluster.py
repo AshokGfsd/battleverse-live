@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Single-controller direct-stream cluster; fail closed on unconfirmed stop."""
-import base64, hashlib, hmac, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.request, urllib.error
+import base64, hashlib, hmac, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.request, urllib.error, shutil
+import bgm_playlist as playlist
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -96,6 +97,8 @@ class Cluster:
         self.settings=sanitize(persisted_settings() or defaults())
         try: self.audio=audio_config(json.loads((RUN/"audio.json").read_text()))
         except (OSError,ValueError): self.audio=audio_config({})
+        self.bgm=playlist.manifest(RUN)
+        self.bgm_version=playlist.version(self.bgm)
         self.preview=False
         self.snapshot=None
         self.game_cmd=None
@@ -111,7 +114,7 @@ class Cluster:
         self.events=self.events[-40:]
     def fresh(self,n,now): return now-n["seen"]<STALE
     def candidates(self,now,exclude=None):
-        return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"] and (not RELEASE or n.get("revision")==RELEASE) and k not in self.update_holds), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
+        return sorted((k for k,n in self.nodes.items() if k!=exclude and self.fresh(n,now) and n["state"]=="idle" and n["good"]>=3 and n["ready"] and not n.get("bgm_syncing") and (not self.audio["bgm_enabled"] or n.get("bgm_version")==self.bgm_version) and (not RELEASE or n.get("revision")==RELEASE) and k not in self.update_holds), key=lambda k:(self.nodes[k]["steal"],self.nodes[k]["load"],k))
     def maintenance(self,m):
         with self.lock:
             k=m.get("node"); n=self.nodes.get(k)
@@ -173,6 +176,7 @@ class Cluster:
             n["bad"]=min(20,n["bad"]+1) if bad else 0
             for field in ("cpu","ram","disk","net_mbps"): n[field]=number(m.get(field),None)
             n["audio_path"]=m.get("audio_path") if m.get("audio_path") in ("pulse","silent","ffmpeg-mix","pulse-mix","browser-mix","bgm-error") else None
+            n["bgm_version"]=str(m.get("bgm_version",""))[:64]; n["bgm_syncing"]=m.get("bgm_syncing") is True; n["bgm_error"]=str(m.get("bgm_error",""))[:120]
             n["revision"]=str(m.get("revision",""))[:40]; n["boot"]=str(m.get("boot",""))[:40]
             hold=self.update_holds.get(k)
             if hold and n["boot"]!=hold["boot"] and n["revision"]==hold["revision"] and n["state"]=="idle": self.update_holds.pop(k,None)
@@ -195,12 +199,15 @@ class Cluster:
             if k==self.active and self.want and not self.stopping:
                 reply={"action":"run","id":self.run_id,"lease":LEASE}
                 if m.get("running_id")!=self.run_id:
-                    reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio,bgm=base64.b64encode((RUN/'bgm.mp3').read_bytes()).decode() if self.audio['bgm_enabled'] and (RUN/'bgm.mp3').is_file() else None)
+                    reply.update(profile=self.profile,key=self.key,settings=self.settings,audio=self.audio,bgm_version=self.bgm_version)
                 reply.update(preview=self.preview,game=self.game_cmd,ai_enabled=self.director.enabled,ai_output=self.director.payload(self.run_id))
                 if self.director.enabled and now>=self.director.next_at: self.director.launch(self)
                 return reply
             # Explicit stop also fences a worker left over from a controller restart.
-            return {"action":"stop","id":self.run_id if k==self.active else m.get("running_id")}
+            reply={"action":"stop","id":self.run_id if k==self.active else m.get("running_id")}
+            if not (self.active or self.want or self.stopping or self.updating or self.update_holds or self.benchmark_id) and n["state"]=="idle" and not n["bgm_syncing"] and (not RELEASE or n["revision"]==RELEASE) and n["bgm_version"]!=self.bgm_version:
+                reply["bgm_sync"]={"version":self.bgm_version,"tracks":self.bgm}
+            return reply
     def command(self,m):
         with self.lock:
             now=time.monotonic(); self.tick(now)
@@ -227,6 +234,8 @@ class Cluster:
                 if RELEASE and any(n.get("revision")!=RELEASE for n in self.nodes.values()): raise ValueError("Both workers must run the same release; git pull on both machines")
                 if self.active or self.want: raise ValueError("Stop existing assignment first")
                 if len(self.nodes)<2 or any(not self.fresh(n,now) or n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Both workers must be online and idle. Stop any external encoder before starting.")
+                if self.audio["bgm_enabled"] and not self.bgm: raise ValueError("Upload a playlist before enabling BGM")
+                if self.bgm and any(n.get("bgm_version")!=self.bgm_version or n.get("bgm_syncing") for n in self.nodes.values()): raise ValueError("BGM playlist syncing; wait until both workers are ready")
                 p=m.get("profile"); key=m.get("key")
                 if p not in PROFILES or not isinstance(key,str) or not KEY_RE.fullmatch(key): raise ValueError("Invalid profile or stream key")
                 choices=self.candidates(now)
@@ -253,30 +262,22 @@ class Cluster:
             elif action=="audio":
                 if self.active or self.want: raise ValueError("Stop stream before changing audio")
                 x=audio_config(m.get("audio"))
-                if x["bgm_enabled"] and not (RUN/"bgm.mp3").is_file(): raise ValueError("Upload MP3 first")
+                if x["bgm_enabled"] and not self.bgm: raise ValueError("Upload MP3 first")
                 settings=sanitize(m.get("settings"))
                 atomic_json(RUN/"audio.json",x); atomic_json(RUN/"settings.json",settings); self.audio=x; self.settings=settings
                 self.note("Shared audio settings saved.")
-            elif action=="bgm":
-                if self.active or self.want: raise ValueError("Stop stream before changing BGM")
-                data=m.get("data")
-                if data is None:
-                    (RUN/"bgm.mp3").unlink(missing_ok=True)
-                    self.audio["bgm_enabled"]=False
-                    atomic_json(RUN/"audio.json",self.audio)
-                else:
-                    if not isinstance(data,str) or len(data)>5600000: raise ValueError("MP3 maximum 4 MiB")
-                    try: raw=base64.b64decode(data,validate=True)
-                    except Exception: raise ValueError("Invalid MP3 data")
-                    if not 0<len(raw)<=4*1024*1024 or not (raw.startswith(b"ID3") or (len(raw)>2 and raw[0]==255 and raw[1]&224==224)): raise ValueError("MP3 required")
-                    tmp=RUN/"bgm.tmp"; tmp.write_bytes(raw); os.chmod(tmp,0o600)
-                    try:
-                        check=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(tmp)],capture_output=True,text=True,timeout=10)
-                        if check.returncode or check.stdout.strip()!="mp3": raise ValueError("Uploaded file does not contain MP3 audio")
-                        tmp.replace(RUN/"bgm.mp3")
-                    except (OSError,subprocess.TimeoutExpired): raise ValueError("MP3 validation failed") from None
-                    finally: tmp.unlink(missing_ok=True)
-                self.note("Shared BGM updated.")
+            elif action in ("bgm","bgm_chunk","bgm_abort","bgm_remove","bgm_reorder","bgm_clear"):
+                if self.active or self.want or self.stopping or self.updating or self.update_holds or self.benchmark_id: raise ValueError("Playlist edits require idle cluster; no stream or benchmark")
+                if action=="bgm":
+                    if m.get("data") is not None:raise ValueError("Refresh Audio Studio to use the new chunked uploader")
+                    m={"action":"bgm_clear"}
+                try: updated=playlist.edit(RUN,self.bgm,m)
+                except OSError:raise ValueError("Playlist storage operation failed") from None
+                if updated!=self.bgm:
+                    self.bgm=updated; self.bgm_version=playlist.version(updated)
+                    self.note("Shared BGM playlist updated; worker sync pending.")
+                if not self.bgm and m["action"] in ("bgm_clear","bgm_remove"):
+                    self.audio["bgm_enabled"]=False; atomic_json(RUN/"audio.json",self.audio)
             elif action=="preview":
                 if not self.active: raise ValueError("Start stream first")
                 self.preview=m.get("enabled") is True
@@ -302,7 +303,7 @@ class Cluster:
             deploy={}
             try: deploy=json.loads((RUN/"deploy-status.json").read_text())
             except (OSError,ValueError): pass
-            return {"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"bgm_version":self.bgm_version,"bgm_count":len(self.bgm),"bgm_ready":not self.bgm or (len(self.nodes)>=2 and all(self.fresh(n,now) and n.get("bgm_version")==self.bgm_version and not n.get("bgm_syncing") for n in self.nodes.values())),"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
     cluster=Cluster()
     token=secret_file("pair.token"); password=secret_file("admin.password")
@@ -326,11 +327,26 @@ def controller(ip):
             if expected==admin: self.send_header("WWW-Authenticate",'Basic realm="BattleVerse Cluster"')
             self.send_header("Content-Length","0"); self.end_headers(); return False
         def do_GET(self):
+            if self.path.startswith("/api/bgm/"):
+                if not self.auth(bearer):return
+                ident=self.path[len("/api/bgm/"):]
+                with cluster.lock:
+                    item=next((x for x in cluster.bgm if x["id"]==ident),None)
+                    if not item:self.reply(404,{"error":"Track not found"});return
+                    try:f=playlist.track_path(RUN,ident).open("rb")
+                    except OSError:self.reply(404,{"error":"Track unavailable"});return
+                with f:
+                    try:
+                        self.connection.settimeout(15)
+                        self.send_response(200);self.send_header("Content-Type","audio/mpeg");self.send_header("Content-Length",str(item["size"]));self.send_header("Cache-Control","no-store");self.end_headers()
+                        shutil.copyfileobj(f,self.wfile,playlist.CHUNK)
+                    except OSError:pass
+                return
             if not self.auth(admin): return
             if self.path=="/": self.reply(200,(ROOT/("studio.html" if (ROOT/"studio.html").exists() else "cluster.html")).read_bytes(),"text/html; charset=utf-8")
             elif self.path=="/legacy": self.reply(200,(ROOT/"cluster.html").read_bytes(),"text/html; charset=utf-8")
             elif self.path=="/api/config":
-                with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio,"bgm_present":(RUN/"bgm.mp3").is_file()})
+                with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio,"bgm_present":bool(cluster.bgm),"bgm_playlist":cluster.bgm,"bgm_version":cluster.bgm_version,"bgm_quota":playlist.QUOTA,"bgm_max_tracks":playlist.MAX_TRACKS})
             elif self.path.split("?",1)[0]=="/api/preview":
                 with cluster.lock: snap=cluster.snapshot if cluster.preview and cluster.active and not cluster.stopping else None
                 if snap: self.reply(200,base64.b64decode(snap),"image/jpeg")
@@ -394,6 +410,8 @@ class Worker:
         self.command_ack=None; self.command_result=None
         self.prev_net=self.net_total(); self.net_time=time.monotonic()
         self.prev_busy=self.cpu_busy()
+        self.bgm_version="" if (ROOT/"runtime/bgm-playlist.json").exists() else playlist.version([])
+        self.bgm_syncing=False;self.bgm_error="";self.bgm_retry=0
         self.check_ready()
     def net_total(self):
         return sum(int(x.split(":")[1].split()[i]) for x in Path("/proc/net/dev").read_text().splitlines()[2:] if x.split(":")[0].strip()!="lo" for i in (0,8))
@@ -443,7 +461,21 @@ class Worker:
         self.stopped=self.id or assignment or self.stopped
         self.p=None; self.id=None; self.oldstats={}; self.lease=0; self.preview=False; self.command_ack=None; self.ai_enabled=False; self.ai_output_id=None; self.ai_state=None; self.ai_state_time=0
         return True
+    def sync_bgm(self,sync):
+        if self.p or self.bgm_syncing or time.monotonic()<self.bgm_retry:return
+        tracks=sync.get("tracks");rev=sync.get("version")
+        if not isinstance(tracks,list) or playlist.version(tracks)!=rev:return
+        self.bgm_syncing=True;self.bgm_error=""
+        def work():
+            try:
+                playlist.sync_cache(ROOT,tracks,self.url.rsplit("/",2)[0],self.token)
+                self.bgm_version=rev
+            except (OSError,ValueError,KeyError,TypeError):
+                self.bgm_error="Playlist sync failed; retrying while idle";self.bgm_retry=time.monotonic()+10
+            finally:self.bgm_syncing=False
+        threading.Thread(target=work,daemon=True,name="bgm-sync").start()
     def start(self,m):
+        if self.bgm_syncing:raise ValueError("Playlist sync in progress")
         p=m.get("profile"); key=m.get("key")
         if not self.ready or p not in PROFILES or not isinstance(key,str) or not KEY_RE.fullmatch(key): raise ValueError("Invalid start or missing dependencies")
         h,fps,rate=PROFILES[p]
@@ -459,13 +491,12 @@ class Worker:
         env["BATTLEVERSE_CDP_PORT"]="9231"
         atomic_json(RUN/"worker-audio.json",audio_config(m.get("audio",{})))
         env["BATTLEVERSE_CLUSTER_AUDIO"]=str(RUN/"worker-audio.json")
-        env["BATTLEVERSE_CLUSTER_BGM"]="cluster-bgm.mp3"
-        target=ROOT/"runtime/cluster-bgm.mp3"
-        if m.get("bgm"):
-            raw=base64.b64decode(m["bgm"],validate=True)
-            if len(raw)>4*1024*1024: raise ValueError("BGM too large")
-            target.write_bytes(raw); os.chmod(target,0o600)
-        else: target.unlink(missing_ok=True)
+        env.pop("BATTLEVERSE_CLUSTER_PLAYLIST",None)
+        if m.get("audio",{}).get("bgm_enabled"):
+            if self.bgm_version!=m.get("bgm_version"):raise ValueError("Worker playlist is not synchronized")
+            path=ROOT/"runtime/bgm-playlist.json"
+            playlist.playback_paths(ROOT,path)
+            env["BATTLEVERSE_CLUSTER_PLAYLIST"]=str(path)
         if m.get("settings") is not None:
             if not valid_settings(m["settings"]): raise ValueError("Invalid shared game settings")
             atomic_json(self.settings,m["settings"]); env["BATTLEVERSE_CLUSTER_SETTINGS"]=str(self.settings)
@@ -490,7 +521,7 @@ class Worker:
                     stats["interval_drop_pct"]=round(100*max(0,stats.get("drop",0)-self.oldstats.get("drop",0))/max(1,df),2)
             self.oldstats=stats.copy(); self.stat_time=t
         else:
-            stats={}; state="idle"
+            stats={}; state="blocked" if self.bgm_syncing else "idle"
             # Refuse to become candidate when an external local stream holds its lock.
             if subprocess.run(["flock","-n",str(ROOT/"runtime/stream.lock"),"true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode: state="blocked"
         a=self.cpu_busy(); usage=100*(a[1]-self.prev_busy[1])/max(1,a[0]-self.prev_busy[0]); self.prev_busy=a
@@ -524,7 +555,7 @@ class Worker:
                         if stat[0] in ("Z","X") or int(stat[2])!=self.p.pid: audio_path="bgm-error"
                     except (OSError,ValueError,IndexError): audio_path="bgm-error"
             except OSError: pass
-        return {"revision":RELEASE,"boot":BOOT,"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
+        return {"bgm_version":self.bgm_version,"bgm_syncing":self.bgm_syncing,"bgm_error":self.bgm_error,"revision":RELEASE,"boot":BOOT,"audio_path":audio_path,"game_state":self.ai_state if self.p and t-self.ai_state_time<10 else None,"cpu":round(usage,1),"ram":round(ram,1),"disk":round(100*disk.used/disk.total,1),"net_mbps":round(mbps,2),"snapshot":snapshot,"command_ack":self.command_ack,"command_result":self.command_result,"node":self.node,"state":state,"stopped_id":self.stopped,"running_id":self.id,"steal":round(steal,2),"load":os.getloadavg()[0],"ready":self.ready,"stats":stats,"error":self.error}
     def loop(self):
         print("Worker registered as "+self.node+"; polling controller.",flush=True)
         while True:
@@ -567,6 +598,7 @@ class Worker:
                             self.command_ack=game["id"]
                 else:
                     self.stop(m.get("id"))
+                    if isinstance(m.get("bgm_sync"),dict):self.sync_bgm(m["bgm_sync"])
             except (OSError,ValueError,KeyError,TypeError,urllib.error.URLError) as e:
                 self.error="Controller unavailable or invalid assignment"
                 if self.p and time.monotonic()>=self.lease: self.stop()

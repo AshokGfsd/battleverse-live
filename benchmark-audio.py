@@ -157,7 +157,7 @@ def acquire_benchmark(bid,revision):
 def capture(mode,folder,settings,audio,mp3,n):
     dest=folder/mode;dest.mkdir()
     archive=dest/"source.tar"
-    with archive.open("wb") as f:subprocess.run(["git","archive",rev,"scripts/stream.sh","scripts/prepare.py","public/index.html","cinematic_config.py"],cwd=ROOT,stdout=f,check=True)
+    with archive.open("wb") as f:subprocess.run(["git","archive",rev,"scripts/stream.sh","scripts/prepare.py","public/index.html","cinematic_config.py","bgm_playlist.py"],cwd=ROOT,stdout=f,check=True)
     with tarfile.open(archive) as tf:
         for member in tf.getmembers():
             if not (member.isfile() or member.isdir()) or Path(member.name).is_absolute() or ".." in Path(member.name).parts:raise ValueError("Unexpected archive member")
@@ -168,9 +168,13 @@ def capture(mode,folder,settings,audio,mp3,n):
     (dest/"settings.json").write_text(json.dumps(settings))
     cfg=audio.copy() if RENDER_TEST else {**audio,"bgm_enabled":mode!="sfx-only","bgm_backend":"browser" if mode=="chrome" else "separate"}
     (dest/"audio.json").write_text(json.dumps(cfg))
-    if cfg["bgm_enabled"]:shutil.copyfile(mp3,dest/"runtime/cluster-bgm.mp3")
+    manifest_path=None
+    if cfg["bgm_enabled"]:
+        from bgm_playlist import local_playlist
+        manifest_path=local_playlist(dest,RUN,mp3)
     env={k:v for k,v in os.environ.items() if not k.startswith(("BATTLEVERSE_","YOUTUBE_","VIDEO_","AUDIO_SOURCE","DISPLAY","PULSE_SINK","CHROMIUM_BIN"))}
     env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT=str(HEIGHT),VIDEO_FPS="60",VIDEO_BITRATE=str(RATE)+"k",BV_RENDER_CACHE="1" if mode=="cached" else "0",BV_RENDER_PROFILE="1" if PROFILE_TEST else "0",BV_BENCH_BROWSER_ONLY="1" if mode=="browser-only" else "0",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
+    if manifest_path:env["BATTLEVERSE_CLUSTER_PLAYLIST"]=str(manifest_path)
     if RASTER_TEST:
         env["CHROMIUM_EXTRA_FLAGS"]=RASTER_FLAGS[mode]
     samples=[];beg=time.monotonic();a=cpu()
@@ -264,6 +268,7 @@ def capture(mode,folder,settings,audio,mp3,n):
     # Keep report and logs; delete large test video and fresh browser cache.
     video.unlink(missing_ok=True)
     shutil.rmtree(dest/"runtime/chromium",ignore_errors=True)
+    shutil.rmtree(dest/"runtime/bgm-cache",ignore_errors=True)
     return out
 def interrupt(*_):raise KeyboardInterrupt
 signal.signal(signal.SIGTERM,interrupt)
@@ -279,10 +284,10 @@ st=controller_status(rev)
 if st.get("active") or st.get("desired") or st.get("benchmark_running"):
     raise SystemExit("Benchmark not started: "+"; ".join(benchmark_blockers(st,rev))+". Current stream or benchmark left untouched.")
 cfg=request("/api/config")
-mp3=RUN/"bgm.mp3"
+from bgm_playlist import track_path
+mp3=cfg.get("bgm_playlist",[])
 if not RENDER_TEST or cfg["audio"].get("bgm_enabled"):
-    if not cfg.get("bgm_present") or not mp3.is_file():raise SystemExit("Upload a valid MP3 in Audio Studio first")
-    if run("ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(mp3))!="mp3":raise SystemExit("Invalid uploaded MP3")
+    if not mp3 or any(not track_path(RUN,x["id"]).is_file() for x in mp3):raise SystemExit("Upload a valid MP3 playlist in Audio Studio first")
 if shutil.disk_usage(ROOT).free<max(800*1024**2,int(n*RATE*1000/8)*3+400*1024**2):raise SystemExit("Insufficient free disk")
 settings=cfg["settings"];audio=cfg["audio"].copy()
 if not RENDER_TEST:
@@ -295,6 +300,7 @@ report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"resoluti
 lock=None
 try:
     acquire_benchmark(bid,rev);granted=True
+    if request("/api/config").get("bgm_version")!=cfg.get("bgm_version"):raise SystemExit("Playlist changed during preflight; retry benchmark")
     lock=(ROOT/"runtime/stream.lock").open("a")
     try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:raise SystemExit("Local stream lock is busy. Benchmark canceled without interrupting any process.")

@@ -85,9 +85,14 @@ print(int(a["bgm_enabled"] is True),v,backend)
 PY
 )
   if [[ "$BGM_ENABLED" == 1 ]]; then
-    BGM_FILE="$ROOT/runtime/cluster-bgm.mp3"
-    [[ -s "$BGM_FILE" ]] || { echo "BGM enabled but MP3 missing"; exit 1; }
-    ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$BGM_FILE" | grep -qx mp3 || { echo "Invalid BGM MP3 audio"; exit 1; }
+    if [[ -n "${BATTLEVERSE_CLUSTER_PLAYLIST:-}" ]]; then
+      first_track="$(python3 bgm_playlist.py check "$BATTLEVERSE_CLUSTER_PLAYLIST")"
+      BGM_FILE="$ROOT/runtime/$first_track"
+    else
+      BGM_FILE="$ROOT/runtime/cluster-bgm.mp3"
+      [[ -s "$BGM_FILE" ]] || { echo "BGM enabled but MP3 missing"; exit 1; }
+      ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$BGM_FILE" | grep -qx mp3 || { echo "Invalid BGM MP3 audio"; exit 1; }
+    fi
     if [[ "$BGM_BACKEND" == separate ]]; then export BATTLEVERSE_EXTERNAL_BGM=1; fi
   fi
 fi
@@ -137,11 +142,15 @@ AUDIO_PATH=pulse
 if [[ -n "$BGM_FILE" && "$BGM_BACKEND" == browser ]]; then
   AUDIO_PATH=browser-mix
 elif [[ -n "$BGM_FILE" ]]; then
-  ffmpeg -hide_banner -nostdin -loglevel warning -re -stream_loop -1 \
-    -i "$BGM_FILE" -vn -sn -dn -af "volume=$BGM_VOLUME" \
-    -c:a pcm_s16le -ar 44100 -ac 2 -f pulse -device "$SINK_NAME" \
-    -name BattleVerse-BGM -stream_name BackgroundMusic BattleVerse-BGM \
-    >runtime/bgm.log 2>&1 &
+  if [[ -n "${BATTLEVERSE_CLUSTER_PLAYLIST:-}" ]]; then
+    python3 bgm_playlist.py play "$BATTLEVERSE_CLUSTER_PLAYLIST" "$BGM_VOLUME" "$SINK_NAME" >runtime/bgm.log 2>&1 &
+  else
+    ffmpeg -hide_banner -nostdin -loglevel warning -re -stream_loop -1 \
+      -i "$BGM_FILE" -vn -sn -dn -af "volume=$BGM_VOLUME" \
+      -c:a pcm_s16le -ar 44100 -ac 2 -f pulse -device "$SINK_NAME" \
+      -name BattleVerse-BGM -stream_name BackgroundMusic BattleVerse-BGM \
+      >runtime/bgm.log 2>&1 &
+  fi
   BGM_PID=$!
   printf '%s\n' "$BGM_PID" > runtime/bgm-player.pid
   sleep 1

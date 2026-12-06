@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Local, idle-only A/B/C capture benchmark. No YouTube output."""
+import base64,fcntl,json,os,re,secrets,shutil,signal,socket,statistics,subprocess,sys,tarfile,tempfile,time,urllib.request
+from pathlib import Path
+from fractions import Fraction
+ROOT=Path(__file__).resolve().parent
+RUN=ROOT/"runtime/cluster"
+os.umask(0o077)
+def run(*args,**kw):return subprocess.check_output(args,text=True,**kw).strip()
+def cpu():
+    x=list(map(int,Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+    return sum(x),x[7],sum(x[:3])+x[5]+x[6]
+def request(path,data=None):
+    req=urllib.request.Request("http://"+host+":8090"+path,data=json.dumps(data).encode() if data is not None else None,headers={"Authorization":auth,"Content-Type":"application/json","X-Cluster-Request":"1"})
+    with opener.open(req,timeout=10) as f:return json.load(f)
+def media():
+    with opener.open("http://127.0.0.1:9232/json/list",timeout=1) as f:pages=json.load(f)
+    page=next(x for x in pages if x.get("type")=="page" and x.get("url","").endswith("/runtime/broadcast.html"))
+    url=page["webSocketDebuggerUrl"]
+    if not url.startswith("ws://127.0.0.1:9232/"):raise ValueError("Unexpected browser debugger")
+    ws=websocket.create_connection(url,timeout=2,suppress_origin=True,http_no_proxy=["127.0.0.1","localhost"])
+    try:
+        ws.send(json.dumps({"id":1,"method":"Runtime.evaluate","params":{"expression":"window.bvMediaState()","returnByValue":True}}))
+        while True:
+            x=json.loads(ws.recv())
+            if x.get("id")==1:return x["result"]["result"]["value"]
+    finally:ws.close()
+def stop(p):
+    if p.poll() is None:
+        try:os.killpg(p.pid,signal.SIGTERM)
+        except ProcessLookupError:pass
+        try:p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=5)
+def capture(mode,folder,settings,audio,mp3,n):
+    dest=folder/mode;dest.mkdir()
+    archive=dest/"source.tar"
+    with archive.open("wb") as f:subprocess.run(["git","archive",rev,"scripts/stream.sh","scripts/prepare.py","public/index.html","cinematic_config.py"],cwd=ROOT,stdout=f,check=True)
+    with tarfile.open(archive) as tf:
+        for member in tf.getmembers():
+            if not (member.isfile() or member.isdir()) or Path(member.name).is_absolute() or ".." in Path(member.name).parts:raise ValueError("Unexpected archive member")
+        tf.extractall(dest)
+    archive.unlink()
+    (dest/"runtime").mkdir()
+    (dest/"settings.json").write_text(json.dumps(settings))
+    cfg={**audio,"bgm_enabled":mode!="sfx-only","bgm_backend":"browser" if mode=="chrome" else "separate"}
+    (dest/"audio.json").write_text(json.dumps(cfg))
+    if cfg["bgm_enabled"]:shutil.copyfile(mp3,dest/"runtime/cluster-bgm.mp3")
+    env={k:v for k,v in os.environ.items() if not k.startswith(("BATTLEVERSE_","YOUTUBE_","VIDEO_","AUDIO_SOURCE","DISPLAY","PULSE_SINK","CHROMIUM_BIN"))}
+    env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT="1920",VIDEO_FPS="60",VIDEO_BITRATE="17000k",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
+    samples=[];beg=time.monotonic();a=cpu()
+    with (dest/"capture.log").open("wb") as log:
+        p=subprocess.Popen(["bash","scripts/stream.sh","preview",str(n)],cwd=dest,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        try:
+            while p.poll() is None:
+                if time.monotonic()-beg>n+60:raise TimeoutError("Capture did not finish")
+                try:
+                    x=media()
+                    if isinstance(x,dict) and "frames" in x:samples.append(x)
+                except Exception:pass
+                time.sleep(1.5)
+            rc=p.returncode
+        finally:stop(p)
+    b=cpu();elapsed=time.monotonic()-beg
+    log=(dest/"capture.log").read_text(errors="replace")
+    lines=[x for x in log.splitlines() if re.search(r"frame=\s*\d+",x)]
+    last=lines[-1] if lines else ""
+    def val(pattern,default=None,text=last):
+        x=re.search(pattern,text);return float(x.group(1)) if x else default
+    out={"exit":rc,"elapsed_s":round(elapsed,2),"encoded_frames":0,"encoder_fps":val(r"fps=\s*([\d.]+)"),"speed":val(r"speed=\s*([\d.]+)x"),"dup":val(r"\bdup=\s*(\d+)",0 if lines else None),"drop":val(r"\bdrop=\s*(\d+)",0 if lines else None),"cpu_steal_pct":round(100*(b[1]-a[1])/max(1,b[0]-a[0]),2),"cpu_busy_pct":round(100*(b[2]-a[2])/max(1,b[0]-a[0]),2)}
+    # Discard the first sample and use browser monotonic timestamps, not encoder FPS.
+    fps=[]
+    for x,y in zip(samples[1:],samples[2:]):
+        dt=(y["clock"]-x["clock"])/1000
+        if dt>0:fps.append((y["frames"]-x["frames"])/dt)
+    out["browser_fps_median"]=round(statistics.median(fps),2) if fps else None
+    out["browser_fps_min"]=round(min(fps),2) if fps else None
+    out["browser_samples"]=len(samples)
+    if mode=="chrome":
+        good=[x["bgm"] for x in samples if x["bgm"]["wanted"] and not x["bgm"]["paused"] and x["bgm"]["ready"]>=2 and not x["bgm"]["error"]]
+        advances=sum(1 for x,y in zip(good,good[1:]) if abs(y["time"]-x["time"])>.1)
+        out["chrome_bgm_playing_samples"]=len(good);out["chrome_bgm_time_changes"]=advances
+        out["chrome_bgm_last"]=samples[-1]["bgm"] if samples else None
+    try:out["audio_path"]=(dest/"runtime/audio-path").read_text().strip()
+    except OSError:out["audio_path"]=None
+    video=dest/"capture.mp4";valid=False
+    if video.is_file():
+        try:
+            v=json.loads(run("ffprobe","-v","error","-select_streams","v:0","-count_frames","-show_entries","stream=width,height,avg_frame_rate,nb_read_frames,duration","-of","json",str(video),timeout=90))["streams"][0]
+            out["encoded_frames"]=int(v["nb_read_frames"]);out["resolution"]=[v["width"],v["height"]]
+            valid=rc==0 and (v["width"],v["height"])==(1080,1920) and Fraction(v["avg_frame_rate"])==60 and out["encoded_frames"]==n*60 and abs(float(v["duration"])-n)<.1
+        except (ValueError,KeyError,IndexError,subprocess.SubprocessError):pass
+        try:
+            x=subprocess.run(["ffmpeg","-hide_banner","-nostdin","-i",str(video),"-vn","-af","volumedetect","-f","null","-"],capture_output=True,text=True,timeout=90)
+            out["audio_peak_db"]=val(r"max_volume:\s*(-?[\d.]+)\s*dB",text=x.stderr)
+        except subprocess.SubprocessError:out["audio_peak_db"]=None
+    peak=out.get("audio_peak_db")
+    audible=peak is not None and peak>-60
+    playback=mode!="chrome" or out.get("chrome_bgm_time_changes",0)>=3
+    path_ok=out["audio_path"]=={"sfx-only":"pulse","chrome":"browser-mix","separate":"pulse-mix"}[mode]
+    out["status"]="PASS" if valid and path_ok and audible and playback and (out["browser_fps_median"] or 0)>=55 and (out["speed"] or 0)>=.95 and out["dup"] is not None and out["drop"] is not None and (out["dup"]+out["drop"])/max(1,out["encoded_frames"])<=.01 and out["cpu_steal_pct"]<=10 else "WARNING" if valid else "FAIL"
+    (dest/"result.json").write_text(json.dumps(out,indent=2))
+    (dest/"samples.json").write_text(json.dumps(samples))
+    # Keep report and logs; delete large test video and fresh browser cache.
+    video.unlink(missing_ok=True)
+    shutil.rmtree(dest/"runtime/chromium",ignore_errors=True)
+    return out
+def interrupt(*_):raise KeyboardInterrupt
+signal.signal(signal.SIGTERM,interrupt)
+if os.geteuid()==0:raise SystemExit("Run as normal Instabox user")
+n=int(os.environ.get("BGM_TEST_SECONDS","45"))
+if not 15<=n<=90:raise SystemExit("BGM_TEST_SECONDS must be 15–90")
+import websocket
+host=run("tailscale","ip","-4").splitlines()[0]
+auth="Basic "+base64.b64encode(("admin:"+(RUN/"admin.password").read_text().strip()).encode()).decode()
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+rev=run("git","rev-parse","HEAD",cwd=ROOT)
+st=request("/api/status")
+if st.get("release")!=rev:raise SystemExit("Controller has not applied this Git release yet. Check cluster-service.sh status.")
+if len(st.get("nodes",{}))<2 or st.get("active") or st.get("desired") or any(not x.get("online") or x.get("state")!="idle" for x in st["nodes"].values()):raise SystemExit("Both workers must be online and idle; current stream is not interrupted.")
+cfg=request("/api/config")
+mp3=RUN/"bgm.mp3"
+if not cfg.get("bgm_present") or not mp3.is_file():raise SystemExit("Upload a valid MP3 in Audio Studio first")
+if run("ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(mp3))!="mp3":raise SystemExit("Invalid uploaded MP3")
+if shutil.disk_usage(ROOT).free<max(800*1024**2,n*4*1024**2):raise SystemExit("Insufficient free disk")
+settings=cfg["settings"];settings["cfg"]["sound"]=True;settings["cfg"].setdefault("cine",{})["cm"]=0;settings["cfg"]["cine"]["sfx"]=1
+audio=cfg["audio"].copy()
+if audio.get("bgm_volume",0)<=0:audio["bgm_volume"]=.25
+if audio.get("sfx_volume",0)<=0:audio["sfx_volume"]=.65
+bid=secrets.token_hex(16);granted=False
+folder=ROOT/"recordings"/("bgm-bench-"+time.strftime("%Y%m%d-%H%M%S")+"-"+bid[:6]);folder.mkdir(parents=True)
+report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
+lock=None
+try:
+    request("/api/control",{"action":"benchmark_begin","id":bid});granted=True
+    lock=(ROOT/"runtime/stream.lock").open("a");fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    for mode in ("sfx-only","chrome","separate"):
+        print("\n===== "+mode.upper()+" / LOCAL 1080p60 =====",flush=True)
+        report["results"][mode]=capture(mode,folder,settings,audio,mp3,n)
+        print(json.dumps(report["results"][mode],indent=2),flush=True)
+        (folder/"report.json").write_text(json.dumps(report,indent=2))
+finally:
+    if lock:lock.close()
+    if granted:
+        try:request("/api/control",{"action":"benchmark_end","id":bid})
+        except Exception:print("Benchmark fence could not be released. Restart managed controller ONLY when idle.",file=sys.stderr)
+print("\n===== COMPARISON =====\n"+json.dumps(report,indent=2))
+print("Report:",folder/"report.json")
+print("No YouTube stream started. This measures local rendering/capture, not network quality. Mixed audio peak does not prove the music alone is audible.")

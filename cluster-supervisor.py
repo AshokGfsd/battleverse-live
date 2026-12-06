@@ -26,7 +26,8 @@ def log(msg):
 def head():
     return subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()
 def status(state,message,rev="",target=""):
-    write(RUN/"deploy-status.json",{"state":state,"message":message,"release":rev,"target":target})
+    try:write(RUN/"deploy-status.json",{"state":state,"message":message,"release":rev,"target":target})
+    except OSError:log("Could not write deployment status; leaving services running")
 def prepare(rev):
     if not re.fullmatch(r"[0-9a-f]{40}",rev):raise ValueError("Invalid commit")
     dest=DEP/"releases"/rev
@@ -111,8 +112,12 @@ try:
     release=prepare(rev);status("ready","Managed release running",rev,rev)
     log("Starting release "+rev[:7]);failed=""
     while True:
-        ensure()
-        target=head()
+        try:ensure()
+        except (OSError,ValueError,RuntimeError) as e:log("Service check failed: "+type(e).__name__)
+        try:target=head()
+        except (OSError,subprocess.SubprocessError):
+            log("Git HEAD temporarily unavailable; leaving services running")
+            time.sleep(5);continue
         if target==rev:
             status("ready","Managed release running",rev,rev)
         elif target==failed:
@@ -134,7 +139,11 @@ try:
                     else:
                         # Controller holds the start fence until all children stop.
                         # A worker hold remains until its new boot/revision heartbeat.
-                        if not local_idle():raise RuntimeError("Unexpected encoder during maintenance")
+                        if not local_idle():
+                            log("Stream lock acquired unexpectedly; aborting update without stopping services")
+                            try:permission(target,True)
+                            except Exception:pass
+                            time.sleep(5);continue
                         stop_all()
                         rev=target;release=candidate
                         log("Applied release "+rev[:7])

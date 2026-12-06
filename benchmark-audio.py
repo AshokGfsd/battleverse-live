@@ -8,8 +8,9 @@ import urllib.error
 ROOT=Path(__file__).resolve().parent
 RUN=ROOT/"runtime/cluster"
 PROFILE_TEST=sys.argv[1:]==["--profile"]
-RENDER_TEST=PROFILE_TEST or sys.argv[1:]==["--render"]
-if sys.argv[1:] not in ([],["--render"],["--profile"]):raise SystemExit("Usage: python3 benchmark-audio.py [--render|--profile]")
+PIPELINE_TEST=sys.argv[1:]==["--pipeline"]
+RENDER_TEST=PROFILE_TEST or PIPELINE_TEST or sys.argv[1:]==["--render"]
+if sys.argv[1:] not in ([],["--render"],["--profile"],["--pipeline"]):raise SystemExit("Usage: python3 benchmark-audio.py [--render|--profile|--pipeline]")
 HEIGHT,WIDTH,RATE=(3840,2160,50000) if RENDER_TEST else (1920,1080,17000)
 os.umask(0o077)
 def run(*args,**kw):return subprocess.check_output(args,text=True,**kw).strip()
@@ -123,7 +124,7 @@ def capture(mode,folder,settings,audio,mp3,n):
     (dest/"audio.json").write_text(json.dumps(cfg))
     if cfg["bgm_enabled"]:shutil.copyfile(mp3,dest/"runtime/cluster-bgm.mp3")
     env={k:v for k,v in os.environ.items() if not k.startswith(("BATTLEVERSE_","YOUTUBE_","VIDEO_","AUDIO_SOURCE","DISPLAY","PULSE_SINK","CHROMIUM_BIN"))}
-    env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT=str(HEIGHT),VIDEO_FPS="60",VIDEO_BITRATE=str(RATE)+"k",BV_RENDER_CACHE="1" if mode=="cached" else "0",BV_RENDER_PROFILE="1" if PROFILE_TEST else "0",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
+    env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT=str(HEIGHT),VIDEO_FPS="60",VIDEO_BITRATE=str(RATE)+"k",BV_RENDER_CACHE="1" if mode=="cached" else "0",BV_RENDER_PROFILE="1" if PROFILE_TEST else "0",BV_BENCH_BROWSER_ONLY="1" if mode=="browser-only" else "0",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
     samples=[];beg=time.monotonic();a=cpu()
     rc=1
     try:
@@ -202,7 +203,13 @@ def capture(mode,folder,settings,audio,mp3,n):
         cache=out.get("render_cache")
         path_ok=path_ok and (isinstance(cache,dict) and cache.get("hits",0)>0 if mode=="cached" else cache is None)
         if PROFILE_TEST:path_ok=path_ok and bool(out.get("render_profile"))
-    out["status"]="PASS" if valid and path_ok and audible and playback and (out["browser_fps_median"] or 0)>=55 and (out["speed"] or 0)>=.95 and out["dup"] is not None and out["drop"] is not None and (out["dup"]+out["drop"])/max(1,out["encoded_frames"])<=.01 and out["cpu_steal_pct"]<=10 else "WARNING" if valid else "FAIL"
+    if mode=="browser-only":
+        out["encoded_frames"]=None
+        out["note"]="Browser-only case has no video capture, encoder, or recorded audio peak by design. BGM playback telemetry is retained."
+        valid=rc==0 and len(fps)>=5 and path_ok and playback
+        out["status"]="PASS" if valid and (out["browser_fps_median"] or 0)>=55 and out["cpu_steal_pct"]<=10 else "WARNING" if valid else "FAIL"
+    else:
+        out["status"]="PASS" if valid and path_ok and audible and playback and (out["browser_fps_median"] or 0)>=55 and (out["speed"] or 0)>=.95 and out["dup"] is not None and out["drop"] is not None and (out["dup"]+out["drop"])/max(1,out["encoded_frames"])<=.01 and out["cpu_steal_pct"]<=10 else "WARNING" if valid else "FAIL"
     (dest/"result.json").write_text(json.dumps(out,indent=2))
     (dest/"samples.json").write_text(json.dumps(samples))
     # Keep report and logs; delete large test video and fresh browser cache.
@@ -234,12 +241,12 @@ if not RENDER_TEST:
     if audio.get("sfx_volume",0)<=0:audio["sfx_volume"]=.65
 bid=secrets.token_hex(16);granted=False
 folder=ROOT/"recordings"/(("render-bench-" if RENDER_TEST else "bgm-bench-")+time.strftime("%Y%m%d-%H%M%S")+"-"+bid[:6]);folder.mkdir(parents=True)
-report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"resolution":[WIDTH,HEIGHT],"bitrate_kbps":RATE,"test":"render-profile" if PROFILE_TEST else "renderer" if RENDER_TEST else "audio","sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
+report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"resolution":[WIDTH,HEIGHT],"bitrate_kbps":RATE,"test":"pipeline" if PIPELINE_TEST else "render-profile" if PROFILE_TEST else "renderer" if RENDER_TEST else "audio","sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
 lock=None
 try:
     request("/api/control",{"action":"benchmark_begin","id":bid});granted=True
     lock=(ROOT/"runtime/stream.lock").open("a");fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    for mode in (("profiled",) if PROFILE_TEST else ("baseline","cached") if RENDER_TEST else ("sfx-only","chrome","separate")):
+    for mode in (("browser-only","capture-encode") if PIPELINE_TEST else ("profiled",) if PROFILE_TEST else ("baseline","cached") if RENDER_TEST else ("sfx-only","chrome","separate")):
         print("\n===== "+mode.upper()+" / LOCAL "+str(WIDTH)+"x"+str(HEIGHT)+" 60 FPS =====",flush=True)
         report["results"][mode]=capture(mode,folder,settings,audio,mp3,n)
         print(json.dumps(report["results"][mode],indent=2),flush=True)

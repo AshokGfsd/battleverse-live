@@ -156,6 +156,24 @@ elif [[ -n "$BGM_FILE" ]]; then
   fi
 fi
 printf '%s\n' "$AUDIO_PATH" > runtime/audio-path
+# Idle-only pipeline benchmark: same browser, canvas, audio, display and warmup.
+# Skip video capture and encoding to isolate their resource cost.
+if [[ "${BV_BENCH_BROWSER_ONLY:-0}" == 1 ]]; then
+  if [[ "$MODE" != preview || "${BV_BENCH_PRIVATE_PULSE:-0}" != 1 ]]; then
+    echo "Browser-only benchmark requires an isolated local preview" >&2
+    exit 2
+  fi
+  SECONDS_TO_RUN="${2:-60}"
+  if [[ ! "$SECONDS_TO_RUN" =~ ^[0-9]+$ ]] || (( SECONDS_TO_RUN < 15 || SECONDS_TO_RUN > 90 )); then
+    echo "Browser-only duration must be 15-90 seconds" >&2
+    exit 2
+  fi
+  for ((i=0;i<SECONDS_TO_RUN;i++)); do
+    kill -0 "$BROWSER_PID" 2>/dev/null || { echo "Browser exited during isolated test" >&2; exit 1; }
+    sleep 1
+  done
+  exit 0
+fi
 # Raw capture buffers must be bounded on 8 GiB CPU-only workers.
 # Aim for about 512 MiB maximum raw video packets, not 512 frames.
 VIDEO_QUEUE=$(( 536870912 / (VIDEO_WIDTH * VIDEO_HEIGHT * 4) ))

@@ -1,0 +1,3 @@
+# Crisp 1080p broadcast rendering
+
+Broadcast-only changes: single opaque 1.65 logical-pixel thread path per player (about 2.48 native pixels at 1080x1920), luminance-adjusted character colors for dark red/blue, dark count badges, quieter arena grid, less showdown tint, notifications above the arena and duel score outside the arena. Live duel zoom and gameplay shake are disabled to avoid resampling gameplay frames. Full cinematic intro, showdown introduction, final strike, winner and championship scenes remain. No changes to game physics, collision logic, threads, sound engine, BGM, AI or encoder FPS/bitrate. Test 1080p60 unlisted on Instabox; overlapping lines may still merge during dense battles and actual YouTube transcoding quality is not guaranteed.

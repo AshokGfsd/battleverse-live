@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Local, idle-only A/B/C capture benchmark. No YouTube output."""
+"""Local, idle-only audio A/B/C or native 4K renderer A/B. No YouTube output."""
 import base64,fcntl,json,os,re,secrets,shutil,signal,socket,statistics,subprocess,sys,tarfile,tempfile,time,urllib.request
 from pathlib import Path
 from fractions import Fraction
 ROOT=Path(__file__).resolve().parent
 RUN=ROOT/"runtime/cluster"
+RENDER_TEST=sys.argv[1:]==["--render"]
+if sys.argv[1:] not in ([],["--render"]):raise SystemExit("Usage: python3 benchmark-audio.py [--render]")
+HEIGHT,WIDTH,RATE=(3840,2160,50000) if RENDER_TEST else (1920,1080,17000)
 os.umask(0o077)
 def run(*args,**kw):return subprocess.check_output(args,text=True,**kw).strip()
 def cpu():
@@ -43,11 +46,11 @@ def capture(mode,folder,settings,audio,mp3,n):
     archive.unlink()
     (dest/"runtime").mkdir()
     (dest/"settings.json").write_text(json.dumps(settings))
-    cfg={**audio,"bgm_enabled":mode!="sfx-only","bgm_backend":"browser" if mode=="chrome" else "separate"}
+    cfg=audio.copy() if RENDER_TEST else {**audio,"bgm_enabled":mode!="sfx-only","bgm_backend":"browser" if mode=="chrome" else "separate"}
     (dest/"audio.json").write_text(json.dumps(cfg))
     if cfg["bgm_enabled"]:shutil.copyfile(mp3,dest/"runtime/cluster-bgm.mp3")
     env={k:v for k,v in os.environ.items() if not k.startswith(("BATTLEVERSE_","YOUTUBE_","VIDEO_","AUDIO_SOURCE","DISPLAY","PULSE_SINK","CHROMIUM_BIN"))}
-    env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT="1920",VIDEO_FPS="60",VIDEO_BITRATE="17000k",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
+    env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT=str(HEIGHT),VIDEO_FPS="60",VIDEO_BITRATE=str(RATE)+"k",BV_RENDER_CACHE="0" if mode=="baseline" else "1",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
     samples=[];beg=time.monotonic();a=cpu()
     with (dest/"capture.log").open("wb") as log:
         p=subprocess.Popen(["bash","scripts/stream.sh","preview",str(n)],cwd=dest,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
@@ -76,7 +79,9 @@ def capture(mode,folder,settings,audio,mp3,n):
     out["browser_fps_median"]=round(statistics.median(fps),2) if fps else None
     out["browser_fps_min"]=round(min(fps),2) if fps else None
     out["browser_samples"]=len(samples)
-    if mode=="chrome":
+    if samples and RENDER_TEST:out["render_cache"]=samples[-1].get("render_cache")
+    chrome_bgm=cfg["bgm_enabled"] and cfg["bgm_backend"]=="browser"
+    if chrome_bgm:
         good=[x["bgm"] for x in samples if x["bgm"]["wanted"] and not x["bgm"]["paused"] and x["bgm"]["ready"]>=2 and not x["bgm"]["error"]]
         advances=sum(1 for x,y in zip(good,good[1:]) if abs(y["time"]-x["time"])>.1)
         out["chrome_bgm_playing_samples"]=len(good);out["chrome_bgm_time_changes"]=advances
@@ -86,18 +91,21 @@ def capture(mode,folder,settings,audio,mp3,n):
     video=dest/"capture.mp4";valid=False
     if video.is_file():
         try:
-            v=json.loads(run("ffprobe","-v","error","-select_streams","v:0","-count_frames","-show_entries","stream=width,height,avg_frame_rate,nb_read_frames,duration","-of","json",str(video),timeout=90))["streams"][0]
+            v=json.loads(run("ffprobe","-v","error","-select_streams","v:0","-count_frames","-show_entries","stream=width,height,avg_frame_rate,nb_read_frames,duration","-of","json",str(video),timeout=240 if RENDER_TEST else 90))["streams"][0]
             out["encoded_frames"]=int(v["nb_read_frames"]);out["resolution"]=[v["width"],v["height"]]
-            valid=rc==0 and (v["width"],v["height"])==(1080,1920) and Fraction(v["avg_frame_rate"])==60 and out["encoded_frames"]==n*60 and abs(float(v["duration"])-n)<.1
+            valid=rc==0 and (v["width"],v["height"])==(WIDTH,HEIGHT) and Fraction(v["avg_frame_rate"])==60 and out["encoded_frames"]==n*60 and abs(float(v["duration"])-n)<.1
         except (ValueError,KeyError,IndexError,subprocess.SubprocessError):pass
         try:
             x=subprocess.run(["ffmpeg","-hide_banner","-nostdin","-i",str(video),"-vn","-af","volumedetect","-f","null","-"],capture_output=True,text=True,timeout=90)
             out["audio_peak_db"]=val(r"max_volume:\s*(-?[\d.]+)\s*dB",text=x.stderr)
         except subprocess.SubprocessError:out["audio_peak_db"]=None
     peak=out.get("audio_peak_db")
-    audible=peak is not None and peak>-60
-    playback=mode!="chrome" or out.get("chrome_bgm_time_changes",0)>=3
-    path_ok=out["audio_path"]=={"sfx-only":"pulse","chrome":"browser-mix","separate":"pulse-mix"}[mode]
+    audible=(not cfg["bgm_enabled"] and not settings["cfg"].get("sound")) or (peak is not None and peak>-60)
+    playback=not chrome_bgm or out.get("chrome_bgm_time_changes",0)>=3
+    path_ok=out["audio_path"]==("browser-mix" if chrome_bgm else "pulse-mix" if cfg["bgm_enabled"] else "pulse")
+    if RENDER_TEST:
+        cache=out.get("render_cache")
+        path_ok=path_ok and (cache is None if mode=="baseline" else isinstance(cache,dict) and cache.get("hits",0)>0)
     out["status"]="PASS" if valid and path_ok and audible and playback and (out["browser_fps_median"] or 0)>=55 and (out["speed"] or 0)>=.95 and out["dup"] is not None and out["drop"] is not None and (out["dup"]+out["drop"])/max(1,out["encoded_frames"])<=.01 and out["cpu_steal_pct"]<=10 else "WARNING" if valid else "FAIL"
     (dest/"result.json").write_text(json.dumps(out,indent=2))
     (dest/"samples.json").write_text(json.dumps(samples))
@@ -108,8 +116,8 @@ def capture(mode,folder,settings,audio,mp3,n):
 def interrupt(*_):raise KeyboardInterrupt
 signal.signal(signal.SIGTERM,interrupt)
 if os.geteuid()==0:raise SystemExit("Run as normal Instabox user")
-n=int(os.environ.get("BGM_TEST_SECONDS","45"))
-if not 15<=n<=90:raise SystemExit("BGM_TEST_SECONDS must be 15–90")
+n=int(os.environ.get("RENDER_TEST_SECONDS","60") if RENDER_TEST else os.environ.get("BGM_TEST_SECONDS","45"))
+if not 15<=n<=90:raise SystemExit("Test duration must be 15–90 seconds")
 import websocket
 host=run("tailscale","ip","-4").splitlines()[0]
 auth="Basic "+base64.b64encode(("admin:"+(RUN/"admin.password").read_text().strip()).encode()).decode()
@@ -120,22 +128,24 @@ if st.get("release")!=rev:raise SystemExit("Controller has not applied this Git 
 if len(st.get("nodes",{}))<2 or st.get("active") or st.get("desired") or any(not x.get("online") or x.get("state")!="idle" for x in st["nodes"].values()):raise SystemExit("Both workers must be online and idle; current stream is not interrupted.")
 cfg=request("/api/config")
 mp3=RUN/"bgm.mp3"
-if not cfg.get("bgm_present") or not mp3.is_file():raise SystemExit("Upload a valid MP3 in Audio Studio first")
-if run("ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(mp3))!="mp3":raise SystemExit("Invalid uploaded MP3")
-if shutil.disk_usage(ROOT).free<max(800*1024**2,n*4*1024**2):raise SystemExit("Insufficient free disk")
-settings=cfg["settings"];settings["cfg"]["sound"]=True;settings["cfg"].setdefault("cine",{})["cm"]=0;settings["cfg"]["cine"]["sfx"]=1
-audio=cfg["audio"].copy()
-if audio.get("bgm_volume",0)<=0:audio["bgm_volume"]=.25
-if audio.get("sfx_volume",0)<=0:audio["sfx_volume"]=.65
+if not RENDER_TEST or cfg["audio"].get("bgm_enabled"):
+    if not cfg.get("bgm_present") or not mp3.is_file():raise SystemExit("Upload a valid MP3 in Audio Studio first")
+    if run("ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=codec_name","-of","csv=p=0",str(mp3))!="mp3":raise SystemExit("Invalid uploaded MP3")
+if shutil.disk_usage(ROOT).free<max(800*1024**2,int(n*RATE*1000/8)*3+400*1024**2):raise SystemExit("Insufficient free disk")
+settings=cfg["settings"];audio=cfg["audio"].copy()
+if not RENDER_TEST:
+    settings["cfg"]["sound"]=True;settings["cfg"].setdefault("cine",{})["cm"]=0;settings["cfg"]["cine"]["sfx"]=1
+    if audio.get("bgm_volume",0)<=0:audio["bgm_volume"]=.25
+    if audio.get("sfx_volume",0)<=0:audio["sfx_volume"]=.65
 bid=secrets.token_hex(16);granted=False
-folder=ROOT/"recordings"/("bgm-bench-"+time.strftime("%Y%m%d-%H%M%S")+"-"+bid[:6]);folder.mkdir(parents=True)
-report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
+folder=ROOT/"recordings"/(("render-bench-" if RENDER_TEST else "bgm-bench-")+time.strftime("%Y%m%d-%H%M%S")+"-"+bid[:6]);folder.mkdir(parents=True)
+report={"machine":socket.gethostname(),"revision":rev,"seconds_each":n,"resolution":[WIDTH,HEIGHT],"bitrate_kbps":RATE,"test":"renderer" if RENDER_TEST else "audio","sfx_volume":audio["sfx_volume"],"bgm_volume":audio["bgm_volume"],"results":{}}
 lock=None
 try:
     request("/api/control",{"action":"benchmark_begin","id":bid});granted=True
     lock=(ROOT/"runtime/stream.lock").open("a");fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    for mode in ("sfx-only","chrome","separate"):
-        print("\n===== "+mode.upper()+" / LOCAL 1080p60 =====",flush=True)
+    for mode in (("baseline","cached") if RENDER_TEST else ("sfx-only","chrome","separate")):
+        print("\n===== "+mode.upper()+" / LOCAL "+str(WIDTH)+"x"+str(HEIGHT)+" 60 FPS =====",flush=True)
         report["results"][mode]=capture(mode,folder,settings,audio,mp3,n)
         print(json.dumps(report["results"][mode],indent=2),flush=True)
         (folder/"report.json").write_text(json.dumps(report,indent=2))

@@ -83,7 +83,9 @@ from ai_director import Director, game_state
 from cinematic_config import cinema_config
 
 class Cluster:
-    def __init__(self):
+    def __init__(self,required_workers=2):
+        if required_workers not in (1,2): raise ValueError('Invalid worker count')
+        self.required_workers=required_workers
         self.lock=threading.RLock()
         self.nodes={}
         self.want=False
@@ -93,7 +95,7 @@ class Cluster:
         self.target=None
         self.profile="1080p60"
         self.key=None
-        self.auto=True
+        self.auto=required_workers>1
         self.settings=sanitize(persisted_settings() or defaults())
         try: self.audio=audio_config(json.loads((RUN/"audio.json").read_text()))
         except (OSError,ValueError): self.audio=audio_config({})
@@ -165,6 +167,7 @@ class Cluster:
             k=m.get("node")
             if not isinstance(k,str) or not NODE_RE.fullmatch(k): raise ValueError("Invalid node")
             if m.get("state") not in ("idle","starting","running","stopping","blocked"): raise ValueError("Invalid state")
+            if self.required_workers==1 and self.nodes and k not in self.nodes: raise ValueError("Only one local worker is allowed")
             now=time.monotonic()
             old=self.nodes.get(k,{})
             stats=m.get("stats",{})
@@ -231,21 +234,22 @@ class Cluster:
                 self.updating=False
             elif action=="start":
                 if self.updating or self.update_holds or self.benchmark_id: raise ValueError("Release update or local benchmark in progress")
-                if RELEASE and any(n.get("revision")!=RELEASE for n in self.nodes.values()): raise ValueError("Both workers must run the same release; git pull on both machines")
+                if RELEASE and any(n.get("revision")!=RELEASE for n in self.nodes.values()): raise ValueError("Worker must run the controller release; check managed service")
                 if self.active or self.want: raise ValueError("Stop existing assignment first")
-                if len(self.nodes)<2 or any(not self.fresh(n,now) or n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Both workers must be online and idle. Stop any external encoder before starting.")
+                if len(self.nodes)<self.required_workers or any(not self.fresh(n,now) or n["state"]!="idle" for n in self.nodes.values()): raise ValueError("Required worker(s) must be online and idle. Stop any external encoder before starting.")
                 if self.audio["bgm_enabled"] and not self.bgm: raise ValueError("Upload a playlist before enabling BGM")
-                if self.bgm and any(n.get("bgm_version")!=self.bgm_version or n.get("bgm_syncing") for n in self.nodes.values()): raise ValueError("BGM playlist syncing; wait until both workers are ready")
+                if self.bgm and any(n.get("bgm_version")!=self.bgm_version or n.get("bgm_syncing") for n in self.nodes.values()): raise ValueError("BGM playlist syncing; wait until required workers are ready")
                 p=m.get("profile"); key=m.get("key")
                 if p not in PROFILES or not isinstance(key,str) or not KEY_RE.fullmatch(key): raise ValueError("Invalid profile or stream key")
                 choices=self.candidates(now)
                 if not choices: raise ValueError("No healthy idle worker (three low-steal samples required)")
                 selected=m.get("node","auto")
                 if selected!="auto" and selected not in choices: raise ValueError("Selected worker is not healthy")
-                self.key=key; self.profile=p; self.auto=m.get("auto") is True; self.want=True; self.recoveries=0
-                self.performance_failover=m.get("performance_failover") is True
+                self.key=key; self.profile=p; self.auto=self.required_workers>1 and m.get("auto") is True; self.want=True; self.recoveries=0
+                self.performance_failover=self.required_workers>1 and m.get("performance_failover") is True
                 self.assign(choices[0] if selected=="auto" else selected,now)
             elif action=="switch":
+                if self.required_workers==1: raise ValueError("Single-machine mode has no standby")
                 if not self.active or self.stopping or not self.want: raise ValueError("No running assignment")
                 choices=self.candidates(now,self.active)
                 if not choices: raise ValueError("No healthy standby")
@@ -303,9 +307,9 @@ class Cluster:
             deploy={}
             try: deploy=json.loads((RUN/"deploy-status.json").read_text())
             except (OSError,ValueError): pass
-            return {"bgm_version":self.bgm_version,"bgm_count":len(self.bgm),"bgm_ready":not self.bgm or (len(self.nodes)>=2 and all(self.fresh(n,now) and n.get("bgm_version")==self.bgm_version and not n.get("bgm_syncing") for n in self.nodes.values())),"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
+            return {"required_workers":self.required_workers,"bgm_version":self.bgm_version,"bgm_count":len(self.bgm),"bgm_ready":not self.bgm or (len(self.nodes)>=self.required_workers and all(self.fresh(n,now) and n.get("bgm_version")==self.bgm_version and not n.get("bgm_syncing") for n in self.nodes.values())),"release":RELEASE,"deployment":deploy,"updating":self.updating or bool(self.update_holds),"benchmark_running":bool(self.benchmark_id),"game_command_pending":self.game_cmd,"last_game_command":self.last_game_command,"ai":self.director.public(),"game_state":self.game_state if self.active and not self.stopping and now-self.game_seen<12 else None,"active":self.active,"desired":self.want,"stopping":self.stopping,"profile":self.profile,"auto":self.auto,"settings_synced":self.settings is not None,"nodes":{k:{x:v for x,v in n.items() if x not in ("seen","stopped_id","running_id")} | {"online":self.fresh(n,now),"age":round(now-n["seen"],1)} for k,n in self.nodes.items()},"events":self.events[-15:]}
 def controller(ip):
-    cluster=Cluster()
+    cluster=Cluster(required_workers=1 if ip=='127.0.0.1' else 2)
     token=secret_file("pair.token"); password=secret_file("admin.password")
     admin="Basic "+base64.b64encode(("admin:"+password).encode()).decode()
     bearer="Bearer "+token
@@ -370,7 +374,7 @@ def controller(ip):
     print("Cluster dashboard: http://"+ip+":"+str(PORT),flush=True)
     print("Username: admin",flush=True); print("Password: "+password,flush=True)
     print("Worker pairing code: "+ip+":"+token,flush=True)
-    print("Private Tailscale only. Do not publish this HTTP port.",flush=True)
+    print("Private controller only. Do not publish this HTTP port.",flush=True)
     server=ThreadingHTTPServer((ip,PORT),Handler)
     server.serve_forever()
 def group_alive(pgid):

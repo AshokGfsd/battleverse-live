@@ -13,9 +13,7 @@ from pathlib import Path
 os.umask(0o077)
 root=Path(__file__).resolve().parent
 run=root/"runtime/cluster"
-ip=subprocess.check_output(["tailscale","ip","-4"],text=True).splitlines()[0].strip()
-if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10"):
-    raise SystemExit("Tailscale IPv4 required")
+ip="127.0.0.1"
 password_file=run/"admin.password"
 if not password_file.is_file(): raise SystemExit("Start cluster controller first")
 def basic(password):
@@ -104,6 +102,6 @@ if __name__=="__main__":
         print("Admin-only gateway listening on 8091. Publish ONLY as private HTTPS.",flush=True)
         print("Username: admin",flush=True)
         print("Preview password saved in runtime/cluster/preview.password (private file).",flush=True)
-        print("Worker API stays on private Tailscale port 8090.",flush=True)
+        print("Worker API stays on localhost port 8090.",flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass

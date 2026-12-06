@@ -121,7 +121,7 @@ def benchmark_blockers(st,revision):
     if st.get("release")!=revision:
         blockers.append("Controller release mismatch")
     nodes=st.get("nodes",{})
-    if len(nodes)<2:blockers.append("Fewer than two registered workers")
+    if len(nodes)<st.get("required_workers",2):blockers.append("Local worker not registered")
     for name,node in nodes.items():
         if not node.get("online"):blockers.append(name+": offline")
         if node.get("state")!="idle":blockers.append(name+": state="+str(node.get("state")))
@@ -152,7 +152,7 @@ def acquire_benchmark(bid,revision):
             print("Benchmark not yet admitted: "+msg,flush=True)
             last=msg
         if time.monotonic()>=deadline:
-            raise SystemExit("Benchmark not started: "+msg+". Check both worker revisions and managed service status. No locks were bypassed.")
+            raise SystemExit("Benchmark not started: "+msg+". Check local worker revision and managed service status. No locks were bypassed.")
         time.sleep(3)
 def capture(mode,folder,settings,audio,mp3,n):
     dest=folder/mode;dest.mkdir()
@@ -276,7 +276,7 @@ if os.geteuid()==0:raise SystemExit("Run as normal Instabox user")
 n=int(os.environ.get("RENDER_TEST_SECONDS","60") if RENDER_TEST else os.environ.get("BGM_TEST_SECONDS","45"))
 if not 15<=n<=90:raise SystemExit("Test duration must be 15–90 seconds")
 import websocket
-host=run("tailscale","ip","-4").splitlines()[0]
+host="127.0.0.1"
 auth="Basic "+base64.b64encode(("admin:"+(RUN/"admin.password").read_text().strip()).encode()).decode()
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 rev=run("git","rev-parse","HEAD",cwd=ROOT)

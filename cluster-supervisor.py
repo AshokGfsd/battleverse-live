@@ -10,7 +10,7 @@ DEP.mkdir(parents=True,exist_ok=True)
 CONF=DEP/"service.json"
 CFG=json.loads(CONF.read_text())
 ROLE=CFG["role"]; HOST=CFG["host"]; NODE=socket.gethostname()
-if ROLE not in (1,2) or not re.fullmatch(r"100\.\d+\.\d+\.\d+",HOST):raise SystemExit("Invalid service config")
+if ROLE!=1 or HOST!="127.0.0.1":raise SystemExit("Single-machine mode requires role 1 and localhost")
 lock=(ROOT/"runtime/dual.lock").open("a")
 try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
 except BlockingIOError:raise SystemExit("Existing cluster/relay session holds lock. Stop it while idle first.")
@@ -47,7 +47,7 @@ def prepare(rev):
         for k in ("BV_RELEASE_SHA","BV_WORKER_BOOT","BATTLEVERSE_CLUSTER_SETTINGS","BATTLEVERSE_CLUSTER_AUDIO","BATTLEVERSE_EXTERNAL_BGM","BATTLEVERSE_BENCH_AUDIO"):env.pop(k,None)
         with (DEP/"validation.log").open("wb") as f:
             subprocess.run([sys.executable,"-m","py_compile","cluster.py","cluster-preview.py","scripts/prepare.py","ai_director.py","cinematic_config.py"],cwd=dest,env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=60)
-            for name in ("test_cluster.py","test_studio.py","test_ai_director.py","test_live_controls.py","test_cinematic.py","test_managed.py"):
+            for name in ("test_cluster.py","test_studio.py","test_ai_director.py","test_live_controls.py","test_cinematic.py","test_managed.py","test_single_machine.py"):
                 subprocess.run([sys.executable,"-m","unittest","discover","-s","tests","-p",name],cwd=dest,env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=90)
             subprocess.run(["bash","-n","scripts/stream.sh"],cwd=dest,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=20)
         # Validation used disposable runtime, never the live credentials or state.
@@ -123,7 +123,7 @@ try:
         elif target==failed:
             status("error","Update validation failed; old release kept. See deploy/validation.log",rev,target)
         else:
-            status("pending","New Git release pending; live stream continues until both nodes are idle",rev,target)
+            status("pending","New Git release pending; live stream continues until local worker is idle",rev,target)
             if local_idle() and alive("worker"):
                 try:granted=permission(target)
                 except (OSError,ValueError,KeyError,urllib.error.URLError):granted=False

@@ -14,6 +14,8 @@ if settings.exists():
     if not isinstance(data, dict) or not isinstance(data.get('cfg'), dict) or not isinstance(data.get('roster'), list):
         raise SystemExit('Invalid BattleVerse exported settings JSON')
     encoded = base64.b64encode(json.dumps(data, ensure_ascii=False).encode()).decode()
+fps = int(os.environ.get('VIDEO_FPS', '30'))
+if fps not in (30, 60): raise SystemExit('Unsupported video fps')
 height = int(os.environ.get('VIDEO_HEIGHT', '1920'))
 if height not in (1280,1920,2560): raise SystemExit('Unsupported video height')
 audio_settings = dict(bgm_enabled=False,bgm_volume=.22,sfx_volume=.65)
@@ -63,10 +65,11 @@ patch("impact(c.x,c.y,p.color,6);crystals[i]=spawnCrystal();","impact(c.x,c.y,p.
 patch("own=grid[iy*gridN+ix];p.hp=","own=grid[iy*gridN+ix];if(own>=0&&own!==p.id)bvSound('territory',p.x,.65);p.hp=")
 patch("function vote(id){votes[id]++;","function vote(id){bvSound('vote',players.find(p=>p.id===id)?.x??360);votes[id]++;")
 patch("phase='running';phaseTime=0;acc=0;}if(phase==='running')","phase='running';phaseTime=0;acc=0;bvSound('start');}if(phase==='running')")
+patch("update(dt);render();frameCount++;","update(dt);if(t-BV_LASTR>=BV_FRAME_MS-2){BV_LASTR=t;render();}frameCount++;")
 patch("function update(dt){if(paused)return;","function update(dt){if(paused)return;bvAudioTick();")
 marker = 'setupGames();syncControls();resize();start();requestAnimationFrame(loop);'
 insert = '''
-const BV_QUALITY = __BVQ__;
+const BV_QUALITY = __BVQ__;\nlet BV_LASTR = 0;\nconst BV_FRAME_MS = 1000 / __BVFPS__;
 let BV_AUDIO = AUDIO_SETTINGS;
 const bvMusic = new Audio();
 bvMusic.loop = true;
@@ -99,7 +102,7 @@ $('exit').style.display = 'none';
 const clean = document.createElement('style');
 clean.textContent = 'html,body{margin:0;overflow:hidden;background:#000}.stream .screen{width:100vw;height:100vh;aspect-ratio:auto}.stream .stage{height:100vh;gap:0}';
 document.head.append(clean);
-'''.replace('__BVQ__',str(height/1280)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded)).replace('BENCH_SOUND', ('cfg.sound='+('true' if bench_audio=='on' else 'false')+';') if bench_audio else '')
+'''.replace('__BVQ__',str(height/1280)).replace('__BVFPS__',str(fps)).replace('AUDIO_SETTINGS',json.dumps(audio_settings)).replace('PAYLOAD',json.dumps(encoded)).replace('BENCH_SOUND', ('cfg.sound='+('true' if bench_audio=='on' else 'false')+';') if bench_audio else '')
 sound_engine = (root / 'scripts/game-sfx.js').read_text(encoding='utf-8')
 patch(marker,insert+'\n'+sound_engine+'\n'+marker+'\nbvSetAudio(BV_AUDIO, '+json.dumps(str((root/'runtime/bgm.mp3').stat().st_mtime_ns) if (root/'runtime/bgm.mp3').exists() else '')+');')
 output = root / 'runtime/broadcast.html'

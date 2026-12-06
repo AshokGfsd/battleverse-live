@@ -19,11 +19,11 @@ case "${BATTLEVERSE_BENCH_AUDIO:-}" in
     ;;
   *) echo "Invalid benchmark audio mode"; exit 2;;
 esac
-VIDEO_BITRATE="${VIDEO_BITRATE:-17000k}"
+VIDEO_BITRATE="${VIDEO_BITRATE:-9000k}"
 VIDEO_PRESET="${VIDEO_PRESET:-ultrafast}"
 DISPLAY_NUMBER="${DISPLAY_NUMBER:-97}"
 VIDEO_HEIGHT="${VIDEO_HEIGHT:-1920}"
-VIDEO_FPS="${VIDEO_FPS:-60}"
+VIDEO_FPS="${VIDEO_FPS:-30}"
 case "$VIDEO_HEIGHT" in 1280) VIDEO_WIDTH=720;; 1920) VIDEO_WIDTH=1080;; 2560) VIDEO_WIDTH=1440;; *) echo "Invalid VIDEO_HEIGHT"; exit 2;; esac
 [[ "$VIDEO_FPS" == 30 || "$VIDEO_FPS" == 60 ]] || { echo "Invalid VIDEO_FPS"; exit 2; }
 export VIDEO_HEIGHT VIDEO_FPS
@@ -80,16 +80,33 @@ if [[ -n "${BATTLEVERSE_CDP_PORT:-}" ]]; then
 fi
 
 # Use a dedicated non-root Linux user; Chromium sandbox remains enabled.
-"$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --disable-dev-shm-usage --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 "--window-size=$VIDEO_WIDTH,$VIDEO_HEIGHT" "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >runtime/browser.log 2>&1 & BROWSER_PID=$!
-sleep 4
-kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; exit 1; }
+EXTRA_FLAGS=(); [[ -z "${CHROMIUM_EXTRA_FLAGS:-}" ]] || read -r -a EXTRA_FLAGS <<<"$CHROMIUM_EXTRA_FLAGS"
+start_browser() {
+  "$BROWSER" --user-data-dir="$ROOT/runtime/chromium" --disable-dev-shm-usage --no-first-run --disable-extensions --disable-component-update --disable-sync --disable-breakpad --disable-background-networking --disable-features=Translate,MediaRouter --disk-cache-size=1 --no-default-browser-check --disable-session-crashed-bubble --disable-infobars --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required --window-position=0,0 "--window-size=$VIDEO_WIDTH,$VIDEO_HEIGHT" "${EXTRA_FLAGS[@]}" "${CDP_ARGS[@]}" --kiosk "file://$ROOT/runtime/broadcast.html" >>runtime/browser.log 2>&1 & BROWSER_PID=$!
+  sleep "${BROWSER_WARMUP:-8}"
+  kill -0 "$BROWSER_PID" 2>/dev/null || { echo 'Chromium exited; see runtime/browser.log'; return 1; }
+}
+start_browser || exit 1
 if [[ -n "${AUDIO_SOURCE:-}" ]]; then AUDIO=(-f pulse -i "$AUDIO_SOURCE"); else AUDIO=(-f lavfi -i 'anullsrc=channel_layout=stereo:sample_rate=44100'); fi
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 64 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 64 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 512 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 512 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y recordings/preview.mp4 & ENCODER_PID=$!
-else
-  echo 'Starting explicitly requested YouTube output. Check YouTube Studio for ingestion health.'
-  ffmpeg "${ARGS[@]}" -f flv "${YOUTUBE_RTMPS_URL:-rtmps://a.rtmps.youtube.com/live2}/${YOUTUBE_STREAM_KEY}" 2>runtime/encoder.log & ENCODER_PID=$!
+  wait "$ENCODER_PID"
+  exit
 fi
-wait "$ENCODER_PID"
+echo 'Starting explicitly requested YouTube output. Check YouTube Studio for ingestion health.'
+# Watchdog: restart Chromium and/or FFmpeg if either exits, with backoff. Ctrl+C still stops everything.
+fails=0
+while true; do
+  kill -0 "$BROWSER_PID" 2>/dev/null || { echo "$(date -Is) chromium exited; restarting" >>runtime/watchdog.log; start_browser || true; }
+  t0=$SECONDS
+  ffmpeg "${ARGS[@]}" -f flv "${YOUTUBE_RTMPS_URL:-rtmps://a.rtmps.youtube.com/live2}/${YOUTUBE_STREAM_KEY}" 2>>runtime/encoder.log & ENCODER_PID=$!
+  wait "$ENCODER_PID" || true
+  up=$((SECONDS - t0))
+  if (( up > 120 )); then fails=0; else fails=$((fails + 1)); fi
+  (( fails < 10 )) || { echo "$(date -Is) giving up after repeated early exits" | tee -a runtime/watchdog.log; exit 1; }
+  delay=$((fails * 5)); (( delay >= 3 )) || delay=3; (( delay <= 30 )) || delay=30
+  echo "$(date -Is) ffmpeg exited after ${up}s; restarting in ${delay}s" | tee -a runtime/watchdog.log
+  sleep "$delay"
+done

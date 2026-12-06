@@ -146,8 +146,15 @@ elif [[ -n "$BGM_FILE" ]]; then
   fi
 fi
 printf '%s\n' "$AUDIO_PATH" > runtime/audio-path
+# Raw capture buffers must be bounded on 8 GiB CPU-only workers.
+# Aim for about 512 MiB maximum raw video packets, not 512 frames.
+VIDEO_QUEUE=$(( 536870912 / (VIDEO_WIDTH * VIDEO_HEIGHT * 4) ))
+(( VIDEO_QUEUE >= 8 )) || VIDEO_QUEUE=8
+(( VIDEO_QUEUE <= 64 )) || VIDEO_QUEUE=64
+AUDIO_QUEUE=128
+printf 'video_queue=%s audio_queue=%s\n' "$VIDEO_QUEUE" "$AUDIO_QUEUE" > runtime/queue-config
 BUF="$(( ${VIDEO_BITRATE%k} * 2 ))k"
-ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size 512 -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size 512 "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
+ARGS=(-hide_banner -nostdin -loglevel warning -stats -thread_queue_size "$VIDEO_QUEUE" -f x11grab -draw_mouse 0 -framerate "$VIDEO_FPS" -video_size "$SIZE" -i "$DISPLAY.0" -thread_queue_size "$AUDIO_QUEUE" "${AUDIO[@]}" -map 0:v:0 -map 1:a:0 -c:v libx264 -preset "$VIDEO_PRESET" -pix_fmt yuv420p -r "$VIDEO_FPS" -g "$GOP" -keyint_min "$GOP" -sc_threshold 0 -b:v "$VIDEO_BITRATE" -minrate "$VIDEO_BITRATE" -maxrate "$VIDEO_BITRATE" -bufsize "$BUF" -x264-params 'nal-hrd=cbr:force-cfr=1' -colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a aac -b:a 128k -ar 44100 -ac 2)
 if [[ "$MODE" == preview ]]; then
   ffmpeg "${ARGS[@]}" -t "${2:-15}" -movflags +faststart -y "${BATTLEVERSE_BENCH_OUTPUT:-recordings/preview.mp4}" & ENCODER_PID=$!
 elif [[ "$MODE" == relay ]]; then

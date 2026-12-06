@@ -47,7 +47,7 @@ def prepare(rev):
         for k in ("BV_RELEASE_SHA","BV_WORKER_BOOT","BATTLEVERSE_CLUSTER_SETTINGS","BATTLEVERSE_CLUSTER_AUDIO","BATTLEVERSE_EXTERNAL_BGM","BATTLEVERSE_BENCH_AUDIO"):env.pop(k,None)
         with (DEP/"validation.log").open("wb") as f:
             subprocess.run([sys.executable,"-m","py_compile","cluster.py","cluster-preview.py","scripts/prepare.py","ai_director.py","cinematic_config.py"],cwd=dest,env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=60)
-            for name in ("test_cluster.py","test_studio.py","test_ai_director.py","test_live_controls.py","test_cinematic.py","test_managed.py","test_single_machine.py"):
+            for name in ("test_cluster.py","test_studio.py","test_ai_director.py","test_live_controls.py","test_cinematic.py","test_managed.py","test_single_machine.py","test_commentary_preview.py"):
                 subprocess.run([sys.executable,"-m","unittest","discover","-s","tests","-p",name],cwd=dest,env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=90)
             subprocess.run(["bash","-n","scripts/stream.sh"],cwd=dest,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=20)
         # Validation used disposable runtime, never the live credentials or state.

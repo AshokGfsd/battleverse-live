@@ -187,10 +187,59 @@ function cinemaUI(){
  const tf=([k,t])=>`<div class="f t"><label>${t}</label>${toggle('cfg.cine.'+k,!!c[k])}</div>`;
  return C('Cinematic controls',`<div class=row>${['Performance','Balanced','Cinematic','Ultra'].map(n=>B(n,'cinepreset:'+n,'sm',locked())).join('')}</div><div class=g g2>${toggles.map(tf).join('')}</div><p class=k>Save while idle. Cinematic is the uploaded default; Performance reduces effects on CPU-only servers.</p>`)+C('Cinematic intensity & timing',sliders.map(([k,t,lo,hi,step])=>F(t,value('cfg.cine.'+k,c[k],lo,hi,step))).join(''));
 }
+let cmPreviewURL='',cmPreviewGeneration=0,cmSamples=[];
+function stopCmPreview(){
+ cmPreviewGeneration++;
+ const a=$('#cmPreviewAudio');
+ if(a){a.pause();a.removeAttribute('src');a.load();}
+ if(cmPreviewURL){URL.revokeObjectURL(cmPreviewURL);cmPreviewURL='';}
+}
+function commentaryPreviewUI(){
+ return C('Commentary preview','<p class=k>Listen to the exact generated broadcast voice without starting a stream. Plays only in your browser.</p><div class=row>'+B('Load voice samples','cmload','pr')+B('Play sample','cmplay','',true)+B('Stop','cmstop','',true)+'</div><div class=f><label for=cmSample>Game event / player</label><select id=cmSample disabled><option>Load voice samples first</option></select></div><p id=cmPreviewText class=k aria-live=polite></p><audio id=cmPreviewAudio controls preload=none style="width:100%"></audio><p id=cmPreviewStatus class=k aria-live=polite>Ready to load.</p>');
+}
+async function loadCmSamples(){
+ stopCmPreview();
+ const select=$('#cmSample'),status=$('#cmPreviewStatus');
+ if(!select||!status)return;
+ const gen=cmPreviewGeneration;
+ status.textContent='Loading voice bank…';select.disabled=true;
+ document.querySelector('[data-a=cmplay]').disabled=true;
+ document.querySelector('[data-a=cmstop]').disabled=true;
+ try{
+  const result=await request('/api/commentary/samples');
+  if(gen!==cmPreviewGeneration||select!==$('#cmSample'))return;
+  cmSamples=Array.isArray(result.samples)?result.samples:[];
+  select.replaceChildren();
+  if(!cmSamples.length){select.add(new Option('No generated samples',''));status.textContent='Voice bank missing. While idle, run bash setup-commentary.sh am_fenrir, then reload.';return;}
+  for(const s of cmSamples){select.add(new Option(s.label+' — '+s.text,s.id));}
+  select.disabled=false;document.querySelector('[data-a=cmplay]').disabled=false;
+  $('#cmPreviewText').textContent=cmSamples[0].text;
+  status.textContent=(result.voice?'Voice: '+result.voice+' · ':'Existing generated voice · ')+cmSamples.length+' samples available';
+ }catch(e){if(gen===cmPreviewGeneration)status.textContent='Unable to load voice samples: '+e.message;}
+}
+async function playCmSample(){
+ const select=$('#cmSample'),a=$('#cmPreviewAudio'),status=$('#cmPreviewStatus');
+ const sample=cmSamples.find(s=>s.id===select?.value);
+ if(!a||!sample||!status)return;
+ stopCmPreview();const gen=cmPreviewGeneration;
+ status.textContent='Loading audio…';$('#cmPreviewText').textContent=sample.text;
+ try{
+  const res=await fetch('/api/commentary/audio/'+encodeURIComponent(sample.id),{cache:'no-store'});
+  if(!res.ok)throw Error('Sample unavailable; reload the voice bank.');
+  const blob=await res.blob();
+  if(gen!==cmPreviewGeneration||a!==$('#cmPreviewAudio'))return;
+  cmPreviewURL=URL.createObjectURL(blob);a.src=cmPreviewURL;
+  a.volume=Math.max(0,Math.min(1,Number(S.draft.cfg.cine.cmVol)));
+  a.playbackRate=Math.max(.7,Math.min(1.5,Number(S.draft.cfg.cine.cmRate)));a.preservesPitch=true;
+  document.querySelector('[data-a=cmstop]').disabled=false;
+  try{await a.play();if(gen===cmPreviewGeneration)status.textContent='Playing generated sample.';}catch{if(gen===cmPreviewGeneration)status.textContent='Audio loaded. Press play on the audio player.';}
+ }catch(e){if(gen===cmPreviewGeneration)status.textContent=e.message;}
+}
+
 function voiceUI(){
  const c=S.draft.cfg.cine,tf=(k,t)=>`<div class="f t"><label>${t}</label>${toggle('cfg.cine.'+k,!!c[k])}</div>`;
  const textField=(k,t)=>F(t,`<input data-field="cfg.cine.${k}" value="${esc(c[k])}">`);
- return C('Cinematic audio',tf('sfx','Cinematic sound effects')+F('Cinematic sound volume',value('cfg.cine.vol',c.vol,0,1,.05))+'<p class=k>The uploaded layered synthesis engine is used. Master SFX volume multiplies this level.</p>')+C('Neural live commentary',tf('cm','Enable voice commentary')+tf('cmPlay','Play-by-play')+tf('cmPromo','Promotion messages')+[['cmRate','Speaking speed',.7,1.5,.05],['cmVol','Voice volume',0,1,.05],['cmEvery','Promo interval (s)',0,300,5]].map(([k,t,lo,hi,step])=>F(t,value('cfg.cine.'+k,c[k],lo,hi,step))).join('')+textField('cmChan','Channel name')+F('Promotion lines',`<textarea data-field="cfg.cine.cmPromoTxt">${esc(c.cmPromoTxt)}</textarea>`)+`<p class=k>Natural cached English voice, synchronized to game events. While idle, save your roster and run bash setup-commentary.sh am_fenrir on the streaming machine; then enable voice and save. Rebuild after changing names or promo lines. Missing clips are skipped, never replaced with robotic speech. AI Director text commentary is separate.</p>`);
+ return C('Cinematic audio',tf('sfx','Cinematic sound effects')+F('Cinematic sound volume',value('cfg.cine.vol',c.vol,0,1,.05))+'<p class=k>The uploaded layered synthesis engine is used. Master SFX volume multiplies this level.</p>')+C('Neural live commentary',tf('cm','Enable voice commentary')+tf('cmPlay','Play-by-play')+tf('cmPromo','Promotion messages')+[['cmRate','Speaking speed',.7,1.5,.05],['cmVol','Voice volume',0,1,.05],['cmEvery','Promo interval (s)',0,300,5]].map(([k,t,lo,hi,step])=>F(t,value('cfg.cine.'+k,c[k],lo,hi,step))).join('')+textField('cmChan','Channel name')+F('Promotion lines',`<textarea data-field="cfg.cine.cmPromoTxt">${esc(c.cmPromoTxt)}</textarea>`)+`<p class=k>Natural cached English voice, synchronized to game events. While idle, save your roster and run bash setup-commentary.sh am_fenrir on the streaming machine; then enable voice and save. Rebuild after changing names or promo lines. Missing clips are skipped, never replaced with robotic speech. AI Director text commentary is separate.</p>`)+commentaryPreviewUI();
 }
 function game(){const c=S.draft?.cfg;if(!c)return H('Game Studio','Loading configuration')+EM('Configuration unavailable','Reconnect controller');return H('Game Studio','Actual nine BattleVerse game modes',B('Save game settings','save','pr',locked()))+(running()?C('Change game live',liveGameControls()):'')+C('Game modes',`<div class="g g4">${games.map(([k,t,i])=>`<div class="gc ${(running()?(S.liveMode||S.cluster?.game_state?.mode||c.mode):c.mode)===k?'on':''}" data-a="mode:${k}"><div>${i}</div><b>${t}</b></div>`).join('')}</div>`)+`<div class="g g2" style="margin-top:16px">${C('Rules',[['Battle duration (seconds)','time',20,180],['Championship duration (minutes)','minutes',1,60],['Movement speed','speed',100,500],['Active players','count',2,8],['Threads','threads',3,30],['Thread spread','spread',10,100]].map(([t,k,a,b])=>F(t,value('cfg.'+k,c[k],a,b))).join(''))}${C('Effects & automation',[['Auto rotation','rotation'],['Particles & animations','fx'],['Trails','trails'],['Bounce','bounce'],['Game sound','sound'],['Win by Thread Count (1v1)','threadCount']].map(([t,k])=>`<div class="f t"><label>${t}</label>${toggle('cfg.'+k,c[k])}</div>`).join('')+F('Speed multiplier',value('cfg.boost',c.boost,.5,2,.1))+'<p class=k>Save while idle. Applied on next start and failover.</p>')}</div><div class="g g2" style="margin-top:16px">${cinemaUI()}</div>`}
 function players(){const c=S.draft;if(!c)return EM('Loading roster','Please reconnect.');return H('Player Studio','Up to eight players · shared across nodes',`<div class=row>${B('Import JSON','import','',locked())}${B('Export JSON','export')}${B('Save roster','save','pr',locked())}</div>`)+C('Global radius',value('cfg.radius',c.cfg.radius,17,45))+`<div class="g g3" style="margin-top:16px">${c.roster.map((p,i)=>`<div class="pc ${p.enabled===false?'off':''}" style="--c:${esc(p.color)}"><div class=row><div class=av style="${/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(p.image||'')?'background-image:url('+p.image+')':''}"></div><div style="flex:1">${F('Name',`<input data-field="roster.${i}.name" value="${esc(p.name)}" maxlength=60 ${locked()?'disabled':''}>`)}</div></div><div class=row>${B('Upload image','image:'+i,'sm',locked())}${B('Remove image','clearimage:'+i,'sm',locked())}${B('↑','moveup:'+i,'sm',locked()||i===0)}${B('↓','movedown:'+i,'sm',locked()||i===c.roster.length-1)}</div>${F('Color',`<input type=color data-field="roster.${i}.color" value="${esc(p.color)}" ${locked()?'disabled':''}>`)}${F('Enabled',toggle('roster.'+i+'.enabled',p.enabled!==false))}${F('Radius (0 = global)',value('roster.'+i+'.radius',p.radius||0,0,45))}${F('Speed multiplier',value('roster.'+i+'.speedScale',p.speedScale||1,.5,1.5,.1))}</div>`).join('')}</div>`}
@@ -251,7 +300,7 @@ function aiUI(){
 function aiTelemetry(){const a=S.cluster?.ai;const el=$('#aiStatus');if(el&&a){el.innerHTML='<p class=k>'+esc(a.busy?'Model request running':a.error|| (a.enabled?'Enabled · waiting for game state':'Disabled'))+'</p>'+(a.test?'<p>Test '+esc(a.test.status)+': '+esc(a.test.sample)+'</p>':'')+(a.last?'<p><b>'+esc(a.last.commentary)+'</b></p><p class=k>Suggested mode: '+esc(a.last.next_mode||'—')+' · Round '+esc(a.last.battle)+'</p>':'');const b=document.querySelector('[data-a=aitest]');if(b)b.disabled=a.busy||S.busy;}const g=$('#aiGame');if(g){const s=S.cluster?.game_state;g.innerHTML=s?'<p>'+esc(s.mode)+' · '+esc(s.phase)+' · Round '+esc(s.battle)+'</p>'+s.players.map(p=>'<p>'+esc(p.name)+' · '+(p.alive?'Alive':'Eliminated')+' · '+esc(p.wins)+' wins</p>').join(''):EM('No live game state','Enable director and start a stream.');}}
 const V=[()=>H('Overview','Production status across all machines',B('Open Live Studio','nav:1'))+'<div id=overview>'+overview()+'</div>',live,machines,game,players,audio,encoder,aiUI,()=>pending('Live Chat','Audience interaction',[['Live comments','YouTube OAuth connection and chat polling'],['Voting & commands','Vote and boost commands'],['Moderation','Rate limits and moderation']]),()=>pending('Content Studio','Recordings, highlights and Shorts',[['Library','Remote recording inventory and playback'],['Highlights','Detect and trim game highlights'],['Processing queue','Shorts export and metadata']]),analytics,settings];
 function state(){const s=status(),g=$('#gs');g.className='chip '+s;g.textContent='Stream '+s;$('#sf').innerHTML=`<span class=k>Primary machine</span><b>${esc(S.cluster?.active||'None')}</b>${chip(s)}`}
-function render(){state();$('#nav').innerHTML=NAV.map((n,i)=>`<button class="${i===S.page?'on':''}" data-a="nav:${i}" data-tip="${n}">${IC[i]}<span class=lb>${n}</span></button>`).join('');$('#tt').textContent=NAV[S.page];$('#view').innerHTML='<div id=connectionNotice>'+connectionNotice()+'</div>'+V[S.page]();if(S.page===1)$('#sk').value=S.key;updateTelemetry()}
+function render(){stopCmPreview();state();$('#nav').innerHTML=NAV.map((n,i)=>`<button class="${i===S.page?'on':''}" data-a="nav:${i}" data-tip="${n}">${IC[i]}<span class=lb>${n}</span></button>`).join('');$('#tt').textContent=NAV[S.page];$('#view').innerHTML='<div id=connectionNotice>'+connectionNotice()+'</div>'+V[S.page]();if(S.page===1)$('#sk').value=S.key;updateTelemetry()}
 function connectionNotice(){if(S.cluster?.benchmark_running)return '<div class=notice>Local 1080p60 audio benchmark running · live starts disabled</div>';const d=S.cluster?.deployment;if(S.cluster&&(S.cluster.updating||d?.state==='pending'||d?.state==='error'))return '<div class=notice>'+esc(d?.message||'Updating while idle; start temporarily disabled')+'</div>';return !S.cluster?'<div class=notice>Controller unavailable · '+esc(S.apiError||'Connecting…')+'</div>':S.configError?'<div class=notice>Controller connected; configuration unavailable · '+esc(S.configError)+' · Restart controller and preview gateway after updating this machine.</div>':''}
 function updateTelemetry(){state();aiTelemetry();liveStatus();const bgmSync=$('#bgmSyncStatus');if(bgmSync)bgmSync.innerHTML=bgmSyncMarkup();const notice=$('#connectionNotice');if(notice)notice.innerHTML=connectionNotice();for(const [id,fn] of [['overview',overview],['machineRows',nodesMarkup],['liveMetrics',statsMarkup],['encMetrics',statsMarkup],['analytics',charts]]){const el=$('#'+id);if(el)el.innerHTML=fn()}if(S.page===1){const img=$('#previewimg');if(img&&S.preview&&running())img.src='/api/preview?t='+Date.now();for(const b of document.querySelectorAll('[data-a="start"]'))b.disabled=locked()||S.cluster?.bgm_ready===false;for(const b of document.querySelectorAll('[data-a="stop"]'))b.disabled=!running()||S.busy;for(const b of document.querySelectorAll('[data-a="switch"]'))b.disabled=!running()||S.busy||S.cluster?.stopping}}
 async function refresh(){
@@ -271,6 +320,7 @@ function dl(obj,name){const u=URL.createObjectURL(new Blob([JSON.stringify(obj,n
 function pick(accept,cb){const i=document.createElement('input');i.type='file';i.accept=accept;i.onchange=()=>{if(i.files[0])Promise.resolve(cb(i.files[0])).catch(e=>toast(e.message))};i.click()}
 function readData(f){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)})}
 function setField(el){const k=el.dataset.field;if(!k)return;let v=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;if(['profile','node','auto'].includes(k)){S[k]=v;if(k==='profile'&&S.page===6)render();return}const parts=k.split('.');let obj=parts[0]==='audio'?S.audio:S.draft;if(parts[0]==='audio')parts.shift();for(const p of parts.slice(0,-1))obj=obj[p];obj[parts.at(-1)]=v}
+document.addEventListener('change',e=>{if(e.target.id==='cmSample'){stopCmPreview();const s=cmSamples.find(x=>x.id===e.target.value);$('#cmPreviewText').textContent=s?.text||'';$('#cmPreviewStatus').textContent='Sample selected.';document.querySelector('[data-a=cmstop]').disabled=true;}});
 document.addEventListener('input',e=>{const el=e.target;if(el.id==='sk')S.key=el.value;if(el.id==='liveModeSelect')S.liveMode=el.value;if(el.dataset.field)setField(el);const c=el.dataset.cp;if(c==='hue'){const pd=el.closest('.cp').querySelector('.pad').firstChild,s=parseFloat(pd.style.left)/100,v=1-parseFloat(pd.style.top)/100;setC(el.closest('.cp'),hsv2hex(+el.value,s,v),[+el.value,s,v])}else if(c==='hex'&&/^#[0-9a-f]{6}$/i.test(el.value))setC(el.closest('.cp'),el.value.toLowerCase())});
 document.addEventListener('pointerdown',e=>{const pd=e.target.closest('[data-cp=pad]');if(!pd)return;const mv=ev=>{const r=pd.getBoundingClientRect(),s=Math.min(1,Math.max(0,(ev.clientX-r.left)/r.width)),v=1-Math.min(1,Math.max(0,(ev.clientY-r.top)/r.height)),h=+pd.style.getPropertyValue('--h');setC(pd.closest('.cp'),hsv2hex(h,s,v),[h,s,v])};mv(e);const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up)};addEventListener('pointermove',mv);addEventListener('pointerup',up)});
 document.addEventListener('click',async e=>{document.querySelectorAll('.cp.o').forEach(d=>d.contains(e.target)||d.classList.remove('o'));const cpe=e.target.closest('[data-cp]');if(cpe){const p=cpe.closest('.cp');if(cpe.dataset.cp==='t')p.classList.toggle('o');else if(cpe.dataset.cp==='sw')setC(p,cpe.dataset.c);return}const el=e.target.closest('[data-a]');if(!el||el.disabled)return;const [k,v]=el.dataset.a.split(':');try{
@@ -289,6 +339,9 @@ else if(k==='mode'&&running()){S.liveMode=v;render()}
 else if(k==='mode'&&!locked()){S.draft.cfg.mode=v;render()}
 else if(k==='live-mode'){const mode=$('#liveModeSelect').value;S.liveMode=mode;if(v==='now')ask('Switch game now?','The current round will restart in the selected mode, without restarting the stream.',()=>cmd({action:'game',command:'set_mode',mode,when:v}));else cmd({action:'game',command:'set_mode',mode,when:v})}
 else if(k==='aisave'||k==='aiclear'){const config={provider:$('#aiProvider').value,url:$('#aiUrl').value.trim(),model:$('#aiModel').value.trim(),language:$('#aiLang').value,interval:Number($('#aiInterval').value),rotate:$('#aiRotate').checked};const api_key=$('#aiKey').value;$('#aiKey').value='';cmd({action:'ai_save',config,api_key,clear_key:k==='aiclear'})}
+else if(k==='cmload')await loadCmSamples();
+else if(k==='cmplay')await playCmSample();
+else if(k==='cmstop'){stopCmPreview();$('#cmPreviewStatus').textContent='Preview stopped.';el.disabled=true;}
 else if(k==='aitest')cmd({action:'ai_test'});
 else if(k==='aion'||k==='aioff')cmd({action:'ai_enable',enabled:k==='aion'});
 else if(k==='game')cmd({action:'game',command:v});

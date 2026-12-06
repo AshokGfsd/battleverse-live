@@ -81,6 +81,7 @@ def persisted_settings():
     return None
 from ai_director import Director, game_state
 from cinematic_config import cinema_config
+import commentary_preview
 
 class Cluster:
     def __init__(self,required_workers=2):
@@ -322,7 +323,7 @@ def controller(ip):
             self.send_header("Content-Type",typ)
             self.send_header("Cache-Control","no-store")
             self.send_header("X-Content-Type-Options","nosniff")
-            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'")
             self.send_header("Content-Length",str(len(body)))
             self.end_headers(); self.wfile.write(body)
         def auth(self,expected):
@@ -349,6 +350,12 @@ def controller(ip):
             if not self.auth(admin): return
             if self.path=="/": self.reply(200,(ROOT/("studio.html" if (ROOT/"studio.html").exists() else "cluster.html")).read_bytes(),"text/html; charset=utf-8")
             elif self.path=="/legacy": self.reply(200,(ROOT/"cluster.html").read_bytes(),"text/html; charset=utf-8")
+            elif self.path=="/api/commentary/samples":
+                self.reply(200,commentary_preview.catalog(ROOT/"runtime"))
+            elif self.path.startswith("/api/commentary/audio/"):
+                raw=commentary_preview.audio(ROOT/"runtime",self.path.rsplit("/",1)[-1])
+                if raw is None:self.reply(404,{"error":"Commentary sample unavailable"})
+                else:self.reply(200,raw,"audio/wav")
             elif self.path=="/api/config":
                 with cluster.lock: self.reply(200,{"settings":cluster.settings,"audio":cluster.audio,"bgm_present":bool(cluster.bgm),"bgm_playlist":cluster.bgm,"bgm_version":cluster.bgm_version,"bgm_quota":playlist.QUOTA,"bgm_max_tracks":playlist.MAX_TRACKS})
             elif self.path.split("?",1)[0]=="/api/preview":

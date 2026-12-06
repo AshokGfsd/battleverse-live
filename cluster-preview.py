@@ -4,6 +4,7 @@ import base64
 import hmac
 import http.client
 import ipaddress
+import re
 import os
 import secrets
 import subprocess
@@ -38,13 +39,13 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(body)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
     def forward(self,method):
         # Never forward worker registration or any other endpoint.
         allowed={"/","/legacy","/api/status","/api/config","/api/preview"} if method=="GET" else {"/api/control"}
-        if self.path.split("?",1)[0] not in allowed:
+        if self.path.split("?",1)[0] not in allowed and not (method=="GET" and re.fullmatch(r"/api/commentary/(?:samples|audio/[a-f0-9]{16}-[0-9]{1,5})",self.path)):
             self.response(404,b"Not found"); return
         supplied=self.headers.get("Authorization","")
         if not hmac.compare_digest(supplied.encode(),auth.encode()):

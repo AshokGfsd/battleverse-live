@@ -77,6 +77,8 @@ def main():
                     if i%10==0 or i==total:print(f"Prepared {i}/{total} clips",flush=True)
             tmp=MANIFEST.with_suffix(".tmp")
             tmp.write_text(json.dumps(manifest,ensure_ascii=False));tmp.replace(MANIFEST)
+            meta=RUN/"commentary-meta.json";tmp_meta=meta.with_suffix(".tmp")
+            tmp_meta.write_text(json.dumps({"voice":args.voice,"bank":ident}));tmp_meta.replace(meta)
         except BaseException:
             shutil.rmtree(folder,ignore_errors=True);raise
         print("Voice bank ready:",args.voice,"| clips:",i)

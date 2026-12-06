@@ -67,5 +67,13 @@ class CinematicTests(unittest.TestCase):
             optimized=(p/"runtime/broadcast.html").read_text()
             self.assertIn("cfg.quality=3.0",optimized)
             self.assertIn("function bvBand(",optimized)
+            env["BV_RENDER_CACHE"]="0"
+            env["BV_RENDER_PROFILE"]="1"
+            subprocess.run([sys.executable,str(p/"scripts/prepare.py")],env=env,check=True,capture_output=True,text=True)
+            profiled=(p/"runtime/broadcast.html").read_text()
+            self.assertIn("bvTimed(\'render_total\',render)",profiled)
+            self.assertIn("interval_p95_ms",profiled)
+            self.assertNotIn("function bvBand(",profiled)
+            self.assertIn("cfg.quality=3.0",profiled)
 
 if __name__=="__main__":unittest.main()

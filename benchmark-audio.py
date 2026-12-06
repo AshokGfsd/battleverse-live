@@ -3,6 +3,8 @@
 import base64,fcntl,json,os,re,secrets,shutil,signal,socket,statistics,subprocess,sys,tarfile,tempfile,time,urllib.request
 from pathlib import Path
 from fractions import Fraction
+from contextlib import contextmanager
+import urllib.error
 ROOT=Path(__file__).resolve().parent
 RUN=ROOT/"runtime/cluster"
 RENDER_TEST=sys.argv[1:]==["--render"]
@@ -35,6 +37,70 @@ def stop(p):
         try:p.wait(timeout=20)
         except subprocess.TimeoutExpired:
             os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=5)
+@contextmanager
+def private_pulse(dest,env):
+    """Use a private local audio server, never kill or reconfigure the live daemon."""
+    for cmd in ("pulseaudio","pactl"):
+        if not shutil.which(cmd):raise RuntimeError("Missing required audio dependency: "+cmd)
+    # UNIX socket paths have a small length limit; keep this path short.
+    with tempfile.TemporaryDirectory(prefix="bv-pulse-",dir="/tmp") as tmp:
+        path=Path(tmp)
+        runtime=path/"run";runtime.mkdir(mode=0o700)
+        state=path/"state";state.mkdir(mode=0o700)
+        sock=path/"native";cookie=path/"cookie"
+        cookie.write_bytes(secrets.token_bytes(256));cookie.chmod(0o600)
+        client=path/"client.conf"
+        client.write_text("autospawn = no\n")
+        client.chmod(0o600)
+        for key in list(env):
+            if key.startswith("PULSE_"):env.pop(key,None)
+        env.update(PULSE_SERVER="unix:"+str(sock),PULSE_RUNTIME_PATH=str(runtime),
+                   PULSE_STATE_PATH=str(state),PULSE_COOKIE=str(cookie),
+                   PULSE_CLIENTCONFIG=str(client),BV_BENCH_PRIVATE_PULSE="1")
+        log=dest/"runtime/pulse.log"
+        args=["pulseaudio","--daemonize=no","--use-pid-file=no","--exit-idle-time=-1",
+              "--log-target=stderr","--disable-shm=yes","-n",
+              "-L","module-native-protocol-unix socket="+str(sock)+" auth-cookie="+str(cookie)]
+        with log.open("wb") as f:
+            daemon=subprocess.Popen(args,env=env,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+            try:
+                ready=False
+                deadline=time.monotonic()+12
+                while time.monotonic()<deadline and daemon.poll() is None:
+                    if sock.exists():
+                        try:
+                            if subprocess.run(["pactl","info"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2).returncode==0:
+                                ready=True;break
+                        except subprocess.TimeoutExpired:pass
+                    time.sleep(.25)
+                if not ready:raise RuntimeError("Private PulseAudio server did not start; see runtime/pulse.log")
+                # Verify the exact sink module before starting Chromium or FFmpeg.
+                check=subprocess.run(["pactl","load-module","module-null-sink","sink_name=bv_preflight","rate=44100","channels=2"],env=env,capture_output=True,text=True,timeout=5)
+                module=check.stdout.strip()
+                if check.returncode or not module.isdecimal():
+                    with log.open("a") as out:out.write("\nNull sink preflight: "+check.stderr[:500]+"\n")
+                    raise RuntimeError("Private PulseAudio null sink preflight failed; see runtime/pulse.log")
+                subprocess.run(["pactl","unload-module",module],env=env,check=True,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                yield
+            finally:
+                stop(daemon)
+def controller_status(revision):
+    """Retry only transient controller unavailability during an idle release update."""
+    deadline=time.monotonic()+60
+    announced=False
+    while True:
+        try:
+            st=request("/api/status")
+            if st.get("release")==revision:return st
+        except urllib.error.HTTPError as e:
+            raise SystemExit("Controller API HTTP "+str(e.code)+"; check local admin service")
+        except (urllib.error.URLError,TimeoutError,OSError):pass
+        if time.monotonic()>=deadline:
+            raise SystemExit("Controller not ready on private port 8090 or release mismatch. Check managed service status; do not force restart a live stream.")
+        if not announced:
+            print("Controller not ready for this release; checking for managed update completion.",flush=True)
+            announced=True
+        time.sleep(2)
 def capture(mode,folder,settings,audio,mp3,n):
     dest=folder/mode;dest.mkdir()
     archive=dest/"source.tar"
@@ -53,18 +119,24 @@ def capture(mode,folder,settings,audio,mp3,n):
     env={k:v for k,v in os.environ.items() if not k.startswith(("BATTLEVERSE_","YOUTUBE_","VIDEO_","AUDIO_SOURCE","DISPLAY","PULSE_SINK","CHROMIUM_BIN"))}
     env.update(BATTLEVERSE_CLUSTER="1",BATTLEVERSE_CLUSTER_SETTINGS=str(dest/"settings.json"),BATTLEVERSE_CLUSTER_AUDIO=str(dest/"audio.json"),BATTLEVERSE_CLUSTER_BGM="cluster-bgm.mp3",VIDEO_HEIGHT=str(HEIGHT),VIDEO_FPS="60",VIDEO_BITRATE=str(RATE)+"k",BV_RENDER_CACHE="0" if mode=="baseline" else "1",VIDEO_PRESET="ultrafast",AUDIO_SOURCE="auto",DISPLAY_NUMBER="98",BATTLEVERSE_CDP_PORT="9232",BATTLEVERSE_BENCH_OUTPUT=str(dest/"capture.mp4"))
     samples=[];beg=time.monotonic();a=cpu()
-    with (dest/"capture.log").open("wb") as log:
-        p=subprocess.Popen(["bash","scripts/stream.sh","preview",str(n)],cwd=dest,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-        try:
-            while p.poll() is None:
-                if time.monotonic()-beg>n+60:raise TimeoutError("Capture did not finish")
+    rc=1
+    try:
+        with private_pulse(dest,env):
+            with (dest/"capture.log").open("wb") as log:
+                p=subprocess.Popen(["bash","scripts/stream.sh","preview",str(n)],cwd=dest,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                capture_beg=time.monotonic()
                 try:
-                    x=media()
-                    if isinstance(x,dict) and "frames" in x:samples.append(x)
-                except Exception:pass
-                time.sleep(1.5)
-            rc=p.returncode
-        finally:stop(p)
+                    while p.poll() is None:
+                        if time.monotonic()-capture_beg>n*2+60:raise TimeoutError("Capture did not finish")
+                        try:
+                            x=media()
+                            if isinstance(x,dict) and "frames" in x:samples.append(x)
+                        except Exception:pass
+                        time.sleep(1.5)
+                    rc=p.returncode
+                finally:stop(p)
+    except (RuntimeError,OSError,subprocess.SubprocessError) as e:
+        with (dest/"capture.log").open("a") as log:log.write("\nBenchmark startup/capture failed: "+str(e)[:500]+"\n")
     b=cpu();elapsed=time.monotonic()-beg
     log=(dest/"capture.log").read_text(errors="replace")
     lines=[x for x in log.splitlines() if re.search(r"frame=\s*\d+",x)]
@@ -89,7 +161,7 @@ def capture(mode,folder,settings,audio,mp3,n):
             except OSError:return []
             return [re.sub(r"(?:rtmps?|https?|file)://\S+","<url>",line)[:350] for line in raw if line.strip()]
         out["startup_log_tail"]=safe_tail(dest/"capture.log")
-        for name in ("xvfb.log","browser.log","bgm.log"):
+        for name in ("pulse.log","xvfb.log","browser.log","bgm.log"):
             tail=safe_tail(dest/"runtime"/name)
             if tail:out[name]=tail
     if samples and RENDER_TEST:out["render_cache"]=samples[-1].get("render_cache")
@@ -136,8 +208,7 @@ host=run("tailscale","ip","-4").splitlines()[0]
 auth="Basic "+base64.b64encode(("admin:"+(RUN/"admin.password").read_text().strip()).encode()).decode()
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 rev=run("git","rev-parse","HEAD",cwd=ROOT)
-st=request("/api/status")
-if st.get("release")!=rev:raise SystemExit("Controller has not applied this Git release yet. Check cluster-service.sh status.")
+st=controller_status(rev)
 if len(st.get("nodes",{}))<2 or st.get("active") or st.get("desired") or any(not x.get("online") or x.get("state")!="idle" for x in st["nodes"].values()):raise SystemExit("Both workers must be online and idle; current stream is not interrupted.")
 cfg=request("/api/config")
 mp3=RUN/"bgm.mp3"

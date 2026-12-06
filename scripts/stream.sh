@@ -94,9 +94,19 @@ fi
 python3 scripts/prepare.py >/dev/null
 # Dedicated PulseAudio sink mixes browser sound effects and uploaded BGM.
 if [[ "${AUDIO_SOURCE:-}" != silent ]] && command -v pactl >/dev/null && command -v pulseaudio >/dev/null; then
-  pactl info >/dev/null 2>&1 || pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+  if [[ "${BV_BENCH_PRIVATE_PULSE:-0}" == 1 ]]; then
+    [[ "$MODE" == preview ]] || { echo "Private benchmark audio is preview-only"; exit 1; }
+    pactl info >runtime/pulse-connect.log 2>&1 || { echo "Private benchmark PulseAudio connection failed"; cat runtime/pulse-connect.log >&2; exit 1; }
+  else
+    pactl info >/dev/null 2>&1 || pulseaudio --start --exit-idle-time=-1 >/dev/null 2>&1 || true
+  fi
   if [[ -z "${AUDIO_SOURCE:-}" || "${AUDIO_SOURCE:-}" == auto ]]; then
-    SINK_MODULE=$(pactl load-module module-null-sink "sink_name=$SINK_NAME" rate=44100 channels=2 2>/dev/null || true)
+    if [[ "${BV_BENCH_PRIVATE_PULSE:-0}" == 1 ]]; then
+      SINK_MODULE=$(pactl load-module module-null-sink "sink_name=$SINK_NAME" rate=44100 channels=2 2>runtime/pulse-sink.log || true)
+      if [[ ! "$SINK_MODULE" =~ ^[0-9]+$ ]]; then echo "Private benchmark null sink creation failed"; cat runtime/pulse-sink.log >&2; exit 1; fi
+    else
+      SINK_MODULE=$(pactl load-module module-null-sink "sink_name=$SINK_NAME" rate=44100 channels=2 2>/dev/null || true)
+    fi
     if [[ -n "$SINK_MODULE" ]]; then export PULSE_SINK="$SINK_NAME"; AUDIO_SOURCE="$SINK_NAME.monitor"; fi
   fi
 fi

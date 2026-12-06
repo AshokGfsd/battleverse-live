@@ -42,7 +42,8 @@ def capture(mode,folder,settings,audio,mp3,n):
     with tarfile.open(archive) as tf:
         for member in tf.getmembers():
             if not (member.isfile() or member.isdir()) or Path(member.name).is_absolute() or ".." in Path(member.name).parts:raise ValueError("Unexpected archive member")
-        tf.extractall(dest)
+        if sys.version_info >= (3,12):tf.extractall(dest,filter="data")
+        else:tf.extractall(dest)
     archive.unlink()
     (dest/"runtime").mkdir()
     (dest/"settings.json").write_text(json.dumps(settings))
@@ -79,6 +80,18 @@ def capture(mode,folder,settings,audio,mp3,n):
     out["browser_fps_median"]=round(statistics.median(fps),2) if fps else None
     out["browser_fps_min"]=round(min(fps),2) if fps else None
     out["browser_samples"]=len(samples)
+    if rc!=0 or not samples:
+        out["capture_log_path"]=str(dest/"capture.log")
+        # Preview mode has no stream key in its environment; report startup errors only.
+        # Avoid printing full shell command lines, arbitrary media metadata, or URLs.
+        def safe_tail(path):
+            try: raw=path.read_text(errors="replace").splitlines()[-12:]
+            except OSError:return []
+            return [re.sub(r"(?:rtmps?|https?|file)://\S+","<url>",line)[:350] for line in raw if line.strip()]
+        out["startup_log_tail"]=safe_tail(dest/"capture.log")
+        for name in ("xvfb.log","browser.log","bgm.log"):
+            tail=safe_tail(dest/"runtime"/name)
+            if tail:out[name]=tail
     if samples and RENDER_TEST:out["render_cache"]=samples[-1].get("render_cache")
     chrome_bgm=cfg["bgm_enabled"] and cfg["bgm_backend"]=="browser"
     if chrome_bgm:
@@ -149,6 +162,9 @@ try:
         report["results"][mode]=capture(mode,folder,settings,audio,mp3,n)
         print(json.dumps(report["results"][mode],indent=2),flush=True)
         (folder/"report.json").write_text(json.dumps(report,indent=2))
+        if report["results"][mode]["exit"]!=0 and not report["results"][mode]["browser_samples"]:
+            print("Startup failed before rendering. Inspect startup_log_tail before retrying; no FPS comparison is valid.",flush=True)
+            break
 finally:
     if lock:lock.close()
     if granted:

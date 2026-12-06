@@ -26,4 +26,4 @@ for f in kokoro-v1.0.int8.onnx voices-v1.0.bin; do
     mv "runtime/commentary-model/$f.tmp" "runtime/commentary-model/$f"
   fi
 done
-OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 runtime/commentary-venv/bin/python commentary_bank.py --voice "${1:-am_fenrir}"
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 runtime/commentary-venv/bin/python commentary_bank.py --voice "${1:-af_bella}"

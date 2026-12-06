@@ -7,7 +7,7 @@ RUN=ROOT/"runtime"
 MODELS=RUN/"commentary-model"
 CACHE=RUN/"commentary-cache"
 MANIFEST=RUN/"commentary-bank.json"
-VOICES=("am_fenrir","am_michael","am_adam","af_heart","af_sarah")
+VOICES=("af_bella","am_fenrir","am_michael","am_adam","af_heart","af_sarah")
 MODES=("Thread Battle","Shield Break","Territory Conquest","Orbit Blade","Black Hole","Rope Swing","Bomb Pass","Energy Drain","Shrinking Arena")
 def phrase_bank(settings):
     names=sorted({p["name"] for p in settings["roster"] if p.get("enabled",True)})
@@ -45,7 +45,7 @@ def request(path,data=None):
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=6) as r:return json.load(r)
 def main():
     ap=argparse.ArgumentParser()
-    ap.add_argument("--voice",choices=VOICES,default="am_fenrir")
+    ap.add_argument("--voice",choices=VOICES,default="af_bella")
     args=ap.parse_args()
     if os.geteuid()==0:raise SystemExit("Run as normal Instabox user")
     status=request("/api/status")

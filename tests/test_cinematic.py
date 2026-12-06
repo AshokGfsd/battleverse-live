@@ -29,7 +29,7 @@ class CinematicTests(unittest.TestCase):
             p=Path(tmp)
             (p/"scripts").mkdir()
             (p/"public").mkdir()
-            for name in ("scripts/prepare.py","public/index.html","cinematic_config.py"):
+            for name in ("scripts/prepare.py","scripts/commentary.js","public/index.html","cinematic_config.py"):
                 shutil.copyfile(root/name,p/name)
             d=cluster.defaults()
             d["roster"][0]["name"]="</script>"
@@ -45,6 +45,8 @@ class CinematicTests(unittest.TestCase):
             self.assertIn("cfg.quality=1.5",html)
             self.assertIn("window.bvSetGame",html)
             self.assertIn("window.bvAIApply",html)
+            self.assertIn("window.bvCommentaryState",html)
+            self.assertNotIn("SP.speak(u)",html)
             self.assertIn("ctx.lineWidth=1.65;ctx.stroke()",html)
             self.assertIn("function bvThreadCount(p)",html)
             self.assertNotIn("pass(0,cut,.2,.8)",html)

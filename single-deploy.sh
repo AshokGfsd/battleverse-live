@@ -21,11 +21,12 @@ if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; th
     sudo -n apt-get install -y "$D/chrome.deb"
   else sudo -n apt-get install -y chromium; fi
 fi
-bash -n cluster-service.sh scripts/stream.sh
+bash -n cluster-service.sh
+bash -n scripts/stream.sh
 python3 -m unittest discover -s tests -p 'test_*.py'
 if [[ -f runtime/cluster/deploy/backend ]]; then
   backend="$(cat runtime/cluster/deploy/backend)"
-  if [[ "$backend" == systemd ]] && systemctl is-active --quiet battleverse-cluster-single.service || [[ "$backend" == tmux ]] && tmux has-session -t '=battleverse-single-managed' 2>/dev/null; then
+  if { [[ "$backend" == systemd ]] && systemctl is-active --quiet battleverse-cluster-single.service; } || { [[ "$backend" == tmux ]] && tmux has-session -t '=battleverse-single-managed' 2>/dev/null; }; then
     echo "Managed service already running; update applies when idle."
     bash cluster-service.sh status
     exit 0
